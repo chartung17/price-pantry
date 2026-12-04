@@ -173,7 +173,7 @@ function renderExtractionFeedback(html) {
   $("extraction-feedback").innerHTML = html || "";
 }
 
-function showFallbackBanner({ reason, message, storeName, sourceUrl }) {
+function showFallbackBanner({ reason, message, storeName, sourceUrl, additionalImages = [], debug = null }) {
   const reasonLabel =
     reason === "bot_blocked"
       ? "Bot-Protected Site"
@@ -181,12 +181,41 @@ function showFallbackBanner({ reason, message, storeName, sourceUrl }) {
         ? "Store Picker Required"
         : reason === "js_required"
           ? "Dynamic Page"
-          : "Manual Fallback Ready";
+          : reason === "no_deals_found"
+            ? "No Deals Read Yet"
+            : "Manual Fallback Ready";
+
+  const debugParts = [];
+  if (debug?.http_status) debugParts.push(`HTTP ${debug.http_status}`);
+  if (typeof debug?.price_mentions === "number") debugParts.push(`${debug.price_mentions} price mention(s) in HTML`);
+  if (typeof debug?.flyer_images_found === "number" && debug.flyer_images_found > 0) {
+    debugParts.push(`${debug.flyer_images_found} image(s) detected`);
+  }
+  const debugHtml = debugParts.length
+    ? `<div style="margin-top:0.35rem;font-size:0.75rem;opacity:0.85;" class="mono">${escapeHtml(debugParts.join(" · "))}</div>`
+    : "";
+
+  const scanImagesHtml = additionalImages.length
+    ? `<div style="margin-top:0.55rem;display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+         <span style="font-size:0.76rem;font-weight:600;">Scan detected image:</span>
+         ${additionalImages
+           .slice(0, 4)
+           .map(
+             (imgUrl, idx) => `
+           <button type="button" class="btn btn-xs" data-scan-discovered-img="${escapeHtml(imgUrl)}">
+             Image #${idx + 1}
+           </button>`
+           )
+           .join("")}
+       </div>`
+    : "";
 
   renderExtractionFeedback(`
     <div class="banner banner-amber" role="status">
-      <div>
+      <div style="flex:1;min-width:240px;">
         <strong>${escapeHtml(reasonLabel)}:</strong> ${escapeHtml(message)}
+        ${debugHtml}
+        ${scanImagesHtml}
       </div>
       <div class="banner-actions">
         ${
@@ -215,6 +244,43 @@ function showFallbackBanner({ reason, message, storeName, sourceUrl }) {
     switchIntakeTab("text");
     $("ad-text-input").focus();
   });
+
+  $("extraction-feedback")
+    .querySelectorAll("[data-scan-discovered-img]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const imgUrl = btn.dataset.scanDiscoveredImg;
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> Scanning...`;
+        try {
+          const resp = await extractAdFromImageUrl(imgUrl, storeName || "Weekly Ad");
+          if (resp.deals?.length) {
+            const saved = upsertSavedAd({
+              storeName: resp.store_name || storeName || "Weekly Ad",
+              sourceType: "image",
+              sourceUrl: imgUrl,
+              extractionMode: resp.extraction_mode,
+              validFrom: resp.valid_from,
+              validThrough: resp.valid_through,
+              deals: resp.deals
+            });
+            showToast(`Extracted ${saved.deals.length} deals from detected flyer image!`);
+            renderExtractionFeedback(`
+              <div class="banner banner-green">
+                <div><strong>${escapeHtml(saved.storeName)}:</strong> Extracted ${saved.deals.length} deals from detected image via <span class="mono">${escapeHtml(resp.extraction_mode || "vision")}</span>.</div>
+              </div>
+            `);
+          } else {
+            showToast(resp.message || "No priced deals found in that image — try the next image.");
+            btn.textContent = "No deals";
+          }
+        } catch (err) {
+          showToast(err.message);
+          btn.disabled = false;
+          btn.textContent = "Retry";
+        }
+      });
+    });
 }
 
 function showAdditionalImagesBanner(images, storeName, adId) {
@@ -285,7 +351,9 @@ async function handleUrlSubmit(e) {
         reason: resp.fallback_reason,
         message: resp.message,
         storeName: resp.store_name || storeName,
-        sourceUrl: resp.source_url || url
+        sourceUrl: resp.source_url || url,
+        additionalImages: resp.additional_flyer_images || [],
+        debug: resp.debug || null
       });
       return;
     }
@@ -462,7 +530,7 @@ async function handleLoadSampleAd() {
   try {
     const resp = await fetchSampleAd();
     const saved = upsertSavedAd({
-      id: "ad_sample_hyvee",
+      id: "ad_sample_weekly",
       storeName: resp.store_name,
       sourceType: "sample",
       extractionMode: "sample",
@@ -1204,14 +1272,6 @@ async function init() {
   // 3. Intake tabs & forms
   document.querySelectorAll(".intake-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchIntakeTab(btn.dataset.intake));
-  });
-
-  document.querySelectorAll("[data-example-url]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("ad-url-input").value = btn.dataset.exampleUrl;
-      $("ad-url-store-input").value = btn.dataset.exampleStore || "";
-      $("ad-url-input").focus();
-    });
   });
 
   $("form-extract-url").addEventListener("submit", handleUrlSubmit);

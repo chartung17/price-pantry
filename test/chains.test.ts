@@ -3,27 +3,27 @@ import { buildFallbackAdSearchUrl, isKnownStoreBrand, matchChainByUrl, matchGroc
 
 describe("grocery chain matching", () => {
   it("matches curated chains and returns weekly ad URLs", () => {
-    const hyvee = matchGroceryChain("Hy-Vee", "Hy-Vee");
-    expect(hyvee?.adUrl).toBe("https://www.hy-vee.com/deals/ads");
-    expect(hyvee?.loyaltyProgram).toBe("Hy-Vee PERKS");
+    const kroger = matchGroceryChain("Kroger", "Kroger");
+    expect(kroger?.adUrl).toBe("https://www.kroger.com/weeklyad");
+    expect(kroger?.loyaltyProgram).toBe("Kroger Plus Card");
 
     const aldi = matchGroceryChain("ALDI", null);
     expect(aldi?.extractionHint).toBe("bot_blocked");
 
-    const wfm = matchChainByUrl("https://www.worldfreshmarketkc.com/weekly-ads");
-    expect(wfm?.extractionHint).toBe("image");
+    const tj = matchChainByUrl("https://www.traderjoes.com/home/discover/stories/fearless-flyer");
+    expect(tj?.extractionHint).toBe("html");
   });
 
   it("identifies store brands accurately", () => {
     expect(isKnownStoreBrand("Friendly Farms", "ALDI")).toBe(true);
-    expect(isKnownStoreBrand("Best Choice", "Price Chopper")).toBe(true);
-    expect(isKnownStoreBrand("Hy-Vee", "Hy-Vee")).toBe(true);
-    expect(isKnownStoreBrand("Kraft", "Hy-Vee")).toBe(false);
+    expect(isKnownStoreBrand("Great Value", "Walmart")).toBe(true);
+    expect(isKnownStoreBrand("Simple Truth", "Kroger")).toBe(true);
+    expect(isKnownStoreBrand("Kraft", "Kroger")).toBe(false);
     expect(isKnownStoreBrand("Kerrygold", "ALDI")).toBe(false);
   });
 
   it("builds fallback search link for independent stores", () => {
-    const url = buildFallbackAdSearchUrl("McKeever's Market", "Kansas City", "MO");
+    const url = buildFallbackAdSearchUrl("Corner Green Grocer", "Springfield", "IL");
     expect(url).toContain("duckduckgo.com/?q=");
     expect(url).toContain("weekly%20ad");
   });

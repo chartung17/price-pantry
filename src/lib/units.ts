@@ -215,7 +215,7 @@ export function parsePackageSize(text: string): ParsedSize | null {
  */
 export function parseOfferPrice(text: string): ParsedOfferPrice | null {
   if (!text) return null;
-  const multiMatch = text.match(/(\d+)\s*(?:\/|for)\s*\$?\s*(\d+(?:\.\d{1,2})?)/i);
+  const multiMatch = text.match(/\b(\d{1,2})\s*(?:\/|for)\s*\$\s*(\d+(?:\.\d{1,2})?)/i);
   if (multiMatch) {
     const qty = parseInt(multiMatch[1], 10);
     const total = parseFloat(multiMatch[2]);

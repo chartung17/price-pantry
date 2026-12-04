@@ -94,13 +94,13 @@
                     type="url"
                     id="ad-url-input"
                     class="input"
-                    placeholder="https://www.hy-vee.com/deals/ads"
+                    placeholder="https://example-grocer.com/weekly-ad"
                     required
                   />
                 </div>
                 <div class="field field-sm">
                   <label class="label" for="ad-url-store-input">Store Name (optional)</label>
-                  <input type="text" id="ad-url-store-input" class="input" placeholder="e.g. Hy-Vee" />
+                  <input type="text" id="ad-url-store-input" class="input" placeholder="e.g. Local Market" />
                 </div>
                 <div style="display: flex; align-items: flex-end;">
                   <button type="submit" class="btn btn-primary" id="btn-extract-url">
@@ -108,21 +108,9 @@
                   </button>
                 </div>
               </div>
-              <div class="example-pills">
-                <span>Try real-world examples:</span>
-                <button type="button" class="pill-btn" data-example-url="https://www.hy-vee.com/deals/ads" data-example-store="Hy-Vee">
-                  Hy-Vee (HTML cards)
-                </button>
-                <button type="button" class="pill-btn" data-example-url="https://www.worldfreshmarketkc.com/weekly-ads" data-example-store="World Fresh Market">
-                  World Fresh Market (Wix flyer images)
-                </button>
-                <button type="button" class="pill-btn" data-example-url="https://www.mypricechopper.com/savings/weekly-ad" data-example-store="Price Chopper">
-                  Price Chopper (store picker)
-                </button>
-                <button type="button" class="pill-btn" data-example-url="https://www.aldi.us/store/aldi/flyers/view/weekly/print?storeref=0935" data-example-store="ALDI">
-                  ALDI (bot-protected)
-                </button>
-              </div>
+              <p class="toggle-caption" style="margin: 0.65rem 0 0;">
+                Tip: Find a store's weekly ad link in the <strong>Nearby Stores</strong> tab, or upload flyer screenshots / paste deal text if a retailer blocks automated fetching.
+              </p>
             </form>
 
             <!-- Mode 2: Screenshot / Image Upload -->
@@ -130,7 +118,7 @@
               <div class="form-row" style="margin-bottom: 0.75rem;">
                 <div class="field field-sm">
                   <label class="label" for="ad-img-store-input">Store Name</label>
-                  <input type="text" id="ad-img-store-input" class="input" placeholder="e.g. ALDI, Price Chopper" />
+                  <input type="text" id="ad-img-store-input" class="input" placeholder="e.g. ALDI, Local Grocer" />
                 </div>
                 <div class="field field-sm">
                   <label class="label" for="ad-img-expiry-input">Ad End Date (optional)</label>
@@ -150,7 +138,7 @@
               <div class="form-row" style="margin-bottom: 0.65rem;">
                 <div class="field field-sm">
                   <label class="label" for="ad-text-store-input">Store Name</label>
-                  <input type="text" id="ad-text-store-input" class="input" placeholder="e.g. Price Chopper" />
+                  <input type="text" id="ad-text-store-input" class="input" placeholder="e.g. Local Grocer" />
                 </div>
                 <div class="field field-sm">
                   <label class="label" for="ad-text-expiry-input">Ad End Date (optional)</label>
@@ -161,7 +149,7 @@
               <textarea
                 id="ad-text-input"
                 class="textarea"
-                placeholder="Valid Dec 4 - Dec 10, 2026&#10;Kraft Shredded Cheddar Cheese 8 oz — 2/$5 (Reg. $3.99)&#10;Hy-Vee Boneless Chicken Breast $1.99/lb with Hy-Vee PERKS&#10;Best Choice Large Eggs 12 ct $2.29"
+                placeholder="Valid Dec 4 - Dec 10, 2026&#10;Kraft Shredded Cheddar Cheese 8 oz — 2/$5 (Reg. $3.99)&#10;Boneless Chicken Breast $1.99/lb with Loyalty Card&#10;Store Brand Large Eggs 12 ct $2.29"
               ></textarea>
               <div style="margin-top: 0.65rem; display: flex; gap: 0.5rem; justify-content: flex-end;">
                 <button type="submit" class="btn btn-primary" id="btn-extract-text">
@@ -260,7 +248,7 @@
                 inputmode="numeric"
                 pattern="[0-9]{5}"
                 maxlength="5"
-                placeholder="e.g. 64111"
+                placeholder="e.g. 10001"
                 required
               />
             </div>

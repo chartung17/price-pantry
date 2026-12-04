@@ -63,6 +63,14 @@ export interface AdExtractionResponse {
   additional_flyer_images?: string[];
   /** When vision extraction used an image discovered on a page */
   extracted_image_url?: string;
+  /** Lightweight diagnostic metadata to explain how a page was processed */
+  debug?: {
+    http_status?: number;
+    text_chars?: number;
+    price_mentions?: number;
+    flyer_images_found?: number;
+    ai_error?: string;
+  };
 }
 
 export interface BaselineItem {

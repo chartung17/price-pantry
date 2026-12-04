@@ -17,25 +17,6 @@ export const CURATED_CHAINS: ChainMatcher[] = [
     storeBrands: ["hy-vee", "hyvee", "that's smart", "good grist", "gustare vita", "healthmarket"]
   },
   {
-    id: "world-fresh-market",
-    name: "World Fresh Market",
-    adUrl: "https://www.worldfreshmarketkc.com/weekly-ads",
-    extractionHint: "image",
-    notes: "Image-based flyer hosted on Wix — extracted via Workers AI vision.",
-    patterns: [/\bworld\s+fresh\s+market\b/i],
-    storeBrands: ["world fresh"]
-  },
-  {
-    id: "price-chopper-kc",
-    name: "Price Chopper",
-    adUrl: "https://www.mypricechopper.com/savings/weekly-ad",
-    extractionHint: "store_picker",
-    loyaltyProgram: "Chopper Shopper",
-    notes: "Requires selecting a store first — upload screenshots or paste deals if gated.",
-    patterns: [/\bprice\s+chopper\b/i],
-    storeBrands: ["best choice", "clearly by best choice", "always save"]
-  },
-  {
     id: "aldi",
     name: "ALDI",
     adUrl: "https://www.aldi.us/weekly-specials/our-weekly-ads/",
@@ -184,22 +165,6 @@ export const CURATED_CHAINS: ChainMatcher[] = [
     loyaltyProgram: "MVP Card",
     patterns: [/\bfood\s+lion\b/i],
     storeBrands: ["food lion", "nature's promise", "taste of inspirations"]
-  },
-  {
-    id: "hen-house",
-    name: "Hen House Market",
-    adUrl: "https://www.henhouse.com/weekly-ad",
-    extractionHint: "store_picker",
-    patterns: [/\bhen\s+house\b/i],
-    storeBrands: ["best choice", "clearly by best choice"]
-  },
-  {
-    id: "sun-fresh",
-    name: "Sun Fresh Market",
-    adUrl: "https://www.mysunfresh.com/weekly-ad",
-    extractionHint: "store_picker",
-    patterns: [/\bsun\s+fresh\b/i],
-    storeBrands: ["best choice", "always save"]
   }
 ];
 

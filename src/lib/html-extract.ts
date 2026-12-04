@@ -61,15 +61,19 @@ function toIsoDate(year: number, month: number, day: number): string | null {
 }
 
 /**
- * Extracts weekly ad date ranges like:
+ * Extracts weekly ad date ranges or expiration dates like:
  * - "Valid Dec 4 - Dec 10, 2026"
+ * - "December 02–December 08, 2026"
  * - "Prices effective 12/4/26 thru 12/10/26"
- * - "Good 12/04 - 12/10"
+ * - "Expires 12/5/2026" (Hy-Vee style)
  */
-export function extractDateRangeFromText(text: string, now = new Date()): { valid_from: string | null; valid_through: string | null } {
+export function extractDateRangeFromText(
+  text: string,
+  now = new Date()
+): { valid_from: string | null; valid_through: string | null } {
   const defaultYear = now.getUTCFullYear();
 
-  // Pattern 1: "Dec 4 - Dec 10, 2026" or "December 4 thru 10, 2026"
+  // Pattern 1: "Dec 4 - Dec 10, 2026" or "December 02–December 08, 2026"
   const monthNameRe =
     /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:-|–|—|to|thru|through)\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{2,4}))?/i;
   const m1 = text.match(monthNameRe);
@@ -86,8 +90,9 @@ export function extractDateRangeFromText(text: string, now = new Date()): { vali
     };
   }
 
-  // Pattern 2: "12/4/2026 - 12/10/2026" or "12/4 thru 12/10"
-  const slashRe = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s*(?:-|–|—|to|thru|through)\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/i;
+  // Pattern 2: "12/4/2026 - 12/10/2026" or "11/29/26 - 12/5/26"
+  const slashRe =
+    /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\s*(?:-|–|—|to|thru|through)\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/i;
   const m2 = text.match(slashRe);
   if (m2) {
     const mStart = parseInt(m2[1], 10);
@@ -102,7 +107,35 @@ export function extractDateRangeFromText(text: string, now = new Date()): { vali
     };
   }
 
+  // Pattern 3: Single expiration date like "Expires 12/5/2026" or "Good through 12/10/26"
+  const singleExpiryRe = /\b(?:expires?|valid\s+thru|valid\s+through|good\s+thru|good\s+through)\s*:?\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/i;
+  const m3 = text.match(singleExpiryRe);
+  if (m3) {
+    const mEnd = parseInt(m3[1], 10);
+    const dEnd = parseInt(m3[2], 10);
+    const yEnd = m3[3] ? parseInt(m3[3], 10) : defaultYear;
+    return {
+      valid_from: null,
+      valid_through: toIsoDate(yEnd, mEnd, dEnd)
+    };
+  }
+
   return { valid_from: null, valid_through: null };
+}
+
+/**
+ * Rewrites Wix static media URLs that use tiny blurred LQIP transforms
+ * (e.g. `.../media/abc~mv2.png/v1/fill/w_49,h_63,blur_2/01.png`) into crisp full-resolution JPEGs
+ * suitable for Vision AI OCR while staying well under Cloudflare's 4.5 MB image cap.
+ */
+export function normalizeFlyerImageUrl(url: string): string {
+  const wixMatch = url.match(/^(https?:\/\/static\.wixstatic\.com\/media\/[^/?#]+)(?:\/v1\/.*)?$/i);
+  if (wixMatch) {
+    const baseMedia = wixMatch[1];
+    // Preserve readable resolution up to 1600x2200 as JPEG (fast to fetch & crisp for AI vision)
+    return `${baseMedia}/v1/fit/w_1600,h_2200,q_85/flyer.jpg`;
+  }
+  return url;
 }
 
 function resolveImageUrl(src: string | null | undefined, baseUrl: string): string | null {
@@ -119,90 +152,235 @@ function resolveImageUrl(src: string | null | undefined, baseUrl: string): strin
 }
 
 /**
- * Scores candidate <img> URLs to prioritize actual weekly ad flyer images (e.g., Wix static images,
- * large circular scans) and reject tiny icons, logos, tracking pixels, and SVGs.
+ * Scores candidate flyer image URLs to prioritize real weekly ad circular scans
+ * (e.g., Wix `01.png` / `02.png` flyers, tall poster scans) and reject logos, icons, and decorative stock photos.
  */
-function scoreFlyerImageCandidate(url: string, alt: string, widthAttr: string | null, heightAttr: string | null): number {
-  const lower = url.toLowerCase();
+function scoreFlyerImageCandidate(
+  rawUrl: string,
+  alt: string,
+  width: number,
+  height: number
+): number {
+  const lower = rawUrl.toLowerCase();
   const altLower = alt.toLowerCase();
+  const combined = `${lower} ${altLower}`;
 
-  if (/\.(svg|ico)(\?|$)/i.test(lower)) return -100;
-  if (/(logo|icon|favicon|avatar|badge|social|facebook|instagram|twitter|pixel|spacer|arrow|spinner)/i.test(lower)) {
-    return -50;
+  if (/\.(svg|ico|gif)(\?|$)/i.test(lower)) return -100;
+  if (/(logo|icon|favicon|avatar|badge|social|facebook|instagram|twitter|tiktok|youtube|pixel|spacer|arrow|spinner)/i.test(combined)) {
+    return -60;
   }
-  if (/(logo|icon)/i.test(altLower) && !/(flyer|ad|special|deal|weekly)/i.test(altLower)) {
-    return -30;
+  if (/(white-background|healthy-eating|hero|banner|stock|placeholder|header-bg)/i.test(combined)) {
+    return -15;
   }
 
-  let score = 0;
-  const w = widthAttr ? parseInt(widthAttr, 10) : 0;
-  const h = heightAttr ? parseInt(heightAttr, 10) : 0;
-  if ((w > 0 && w < 180) || (h > 0 && h < 180)) return -40;
-  if (w >= 500 || h >= 500) score += 35;
+  const isWix = /static\.wixstatic\.com\/media\//i.test(lower);
+  const isWixBlurPlaceholder = isWix && /blur_\d/i.test(lower);
 
-  if (/static\.wixstatic\.com\/media\//i.test(lower)) score += 30;
-  if (/(weekly|flyer|circular|special|ad[-_ ]?page|page[-_ ]?\d|sale|produce|meat)/i.test(lower)) score += 35;
-  if (/(weekly|flyer|circular|special|ad|sale|page)/i.test(altLower)) score += 25;
-  if (/\.(jpe?g|png|webp)(\?|$)/i.test(lower)) score += 10;
+  // Only reject small dimensions if it's NOT a Wix blur placeholder (which we upgrade to full-res!)
+  if (!isWixBlurPlaceholder && ((width > 0 && width < 220) || (height > 0 && height < 220))) {
+    return -40;
+  }
+
+  let score = 5;
+  if (isWix) score += 25;
+  if (width >= 600 || height >= 600) score += 25;
+  // Flyer pages are usually tall/portrait or square posters (not skinny 1600x200 banners)
+  if (width > 0 && height > 0 && height >= width * 0.7) score += 20;
+
+  // Common flyer filenames like "01.png", "page-1.jpg", "weekly_ad.png", "flyer"
+  if (/(weekly|flyer|circular|special|ad[-_ ]?page|page[-_ ]?\d|sale|produce|meat)/i.test(combined)) {
+    score += 35;
+  }
+  if (/(?:^|\/|\s)0?[1-9]\.(?:png|jpe?g|webp)(?:$|\?|\s)/i.test(combined)) {
+    score += 35;
+  }
+  if (/\.(jpe?g|png|webp)(\?|$)/i.test(lower)) score += 8;
+
   return score;
 }
 
+function parseWixImageInfo(rawAttr: string): { uri: string; width: number; height: number; name: string } | null {
+  try {
+    const decoded = rawAttr.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    const parsed = JSON.parse(decoded) as {
+      imageData?: { uri?: string; width?: number; height?: number; name?: string };
+    };
+    const img = parsed.imageData;
+    if (!img?.uri) return null;
+    return {
+      uri: img.uri,
+      width: Number(img.width) || 0,
+      height: Number(img.height) || 0,
+      name: String(img.name ?? "")
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Streaming HTML extraction using Cloudflare's native HTMLRewriter (stays well within the 10ms CPU limit).
- * Includes a tiny zero-dependency fallback path when executed inside Node/Vitest where HTMLRewriter isn't global.
+ * Extracts readable deal text from Next.js `__NEXT_DATA__` JSON if the page embeds SSR deal objects
+ * (common on modern grocery sites like Hy-Vee). Keeps CPU usage minimal with a bounded walk.
+ */
+function extractDealsTextFromJsonPayload(rawJson: string): string {
+  if (rawJson.length > 400_000) return "";
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const lines: string[] = [];
+    let visited = 0;
+
+    const walk = (node: unknown) => {
+      if (!node || visited > 2500 || lines.length >= 160) return;
+      visited += 1;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      if (typeof node === "object") {
+        const obj = node as Record<string, unknown>;
+        const title =
+          (typeof obj.name === "string" && obj.name) ||
+          (typeof obj.title === "string" && obj.title) ||
+          (typeof obj.headline === "string" && obj.headline) ||
+          (typeof obj.description === "string" && obj.description.length < 140 && obj.description) ||
+          "";
+        const priceRaw =
+          obj.price ?? obj.salePrice ?? obj.currentPrice ?? obj.offerPrice ?? obj.priceText ?? obj.displayPrice;
+        if (title && priceRaw !== undefined && priceRaw !== null) {
+          const priceStr = typeof priceRaw === "number" ? `$${priceRaw.toFixed(2)}` : String(priceRaw);
+          if (/\d/.test(priceStr)) {
+            const extra = [
+              typeof obj.size === "string" ? obj.size : "",
+              typeof obj.unit === "string" ? obj.unit : "",
+              typeof obj.disclaimer === "string" ? obj.disclaimer : "",
+              typeof obj.loyaltyPrice === "string" || typeof obj.loyaltyPrice === "number"
+                ? `Loyalty: ${obj.loyaltyPrice}`
+                : ""
+            ]
+              .filter(Boolean)
+              .join(" ");
+            lines.push(`${title} — ${priceStr} ${extra}`.trim());
+          }
+        }
+        for (const val of Object.values(obj)) {
+          if (val && typeof val === "object") walk(val);
+        }
+      }
+    };
+
+    walk(parsed);
+    return lines.join("\n");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Streaming HTML extraction using Cloudflare's native HTMLRewriter (stays well within the 10ms CPU cap).
+ *
+ * Uses `onDocument({ text })` + a nesting-depth counter on skipped tags (`script`, `style`, `svg`, `nav`,
+ * `header`, `footer`) so every visible text node is visited ONCE (no nested-div text duplication!).
+ * Also parses `<wow-image data-image-info>`, `wix-warmup-data`, and `__NEXT_DATA__` payloads.
  */
 export async function extractFromHtmlResponse(response: Response, pageUrl: string): Promise<HtmlExtractionSummary> {
-  const MAX_TEXT_CHARS = 18000;
+  const MAX_TEXT_CHARS = 50000;
   const textParts: string[] = [];
   let textLen = 0;
   let title = "";
   const imageCandidates = new Map<string, number>();
   const jsonLdBlocks: string[] = [];
-  let currentJsonLd = "";
-  let inSkippedTag = false;
+  let embeddedJsonDealsText = "";
+  let skipDepth = 0;
   let inTitle = false;
-  let inJsonLd = false;
+  let captureScriptKind: "none" | "ld+json" | "next_data" | "wix_warmup" = "none";
+  let scriptBuffer = "";
+
+  const registerImage = (rawUrl: string, alt: string, width: number, height: number) => {
+    const score = scoreFlyerImageCandidate(rawUrl, alt, width, height);
+    if (score <= 0) return;
+    const normalized = normalizeFlyerImageUrl(rawUrl);
+    const prev = imageCandidates.get(normalized) ?? -999;
+    if (score > prev) imageCandidates.set(normalized, score);
+  };
 
   const pushText = (chunk: string) => {
     if (textLen >= MAX_TEXT_CHARS) return;
-    const cleaned = chunk.replace(/\s+/g, " ");
+    const cleaned = chunk.replace(/[ \t\r]+/g, " ");
     if (!cleaned.trim()) return;
     textParts.push(cleaned);
     textLen += cleaned.length;
   };
 
+  const pushNewline = () => {
+    if (textLen >= MAX_TEXT_CHARS) return;
+    if (textParts.length > 0 && textParts[textParts.length - 1] !== "\n") {
+      textParts.push("\n");
+      textLen += 1;
+    }
+  };
+
+  const processCapturedScript = (kind: "ld+json" | "next_data" | "wix_warmup", buf: string) => {
+    const trimmed = buf.trim();
+    if (!trimmed) return;
+    if (kind === "ld+json") {
+      if (jsonLdBlocks.length < 5) jsonLdBlocks.push(trimmed.slice(0, 8000));
+    } else if (kind === "next_data") {
+      const extracted = extractDealsTextFromJsonPayload(trimmed);
+      if (extracted) embeddedJsonDealsText += `\n${extracted}`;
+    } else if (kind === "wix_warmup") {
+      // Extract Wix static media URIs from wix-warmup-data JSON
+      const matches = trimmed.matchAll(/"uri"\s*:\s*"([a-z0-9_~.-]+\.(?:png|jpe?g|webp))"/gi);
+      let count = 0;
+      for (const m of matches) {
+        if (count++ > 20) break;
+        const fullUrl = `https://static.wixstatic.com/media/${m[1]}`;
+        registerImage(fullUrl, m[1], 1000, 1400);
+      }
+    }
+  };
+
   if (typeof HTMLRewriter !== "undefined") {
     const rewriter = new HTMLRewriter()
-      .on("script, style, noscript, svg, template", {
+      .on("head, script, style, noscript, svg, template, nav, header, footer", {
         element(el) {
-          const typeAttr = el.getAttribute("type")?.toLowerCase() ?? "";
-          if (el.tagName === "script" && typeAttr.includes("ld+json")) {
-            inJsonLd = true;
-            currentJsonLd = "";
-            el.onEndTag(() => {
-              if (currentJsonLd.trim() && jsonLdBlocks.length < 5) {
-                jsonLdBlocks.push(currentJsonLd.trim().slice(0, 6000));
-              }
-              inJsonLd = false;
-            });
-          } else {
-            inSkippedTag = true;
-            el.onEndTag(() => {
-              inSkippedTag = false;
-            });
+          skipDepth += 1;
+          const tag = el.tagName.toLowerCase();
+          if (tag === "script") {
+            const typeAttr = (el.getAttribute("type") ?? "").toLowerCase();
+            const idAttr = (el.getAttribute("id") ?? "").toLowerCase();
+            if (typeAttr.includes("ld+json")) {
+              captureScriptKind = "ld+json";
+              scriptBuffer = "";
+            } else if (idAttr === "__next_data__") {
+              captureScriptKind = "next_data";
+              scriptBuffer = "";
+            } else if (idAttr === "wix-warmup-data" || idAttr === "wix-essential-viewer-model") {
+              captureScriptKind = "wix_warmup";
+              scriptBuffer = "";
+            }
           }
+          el.onEndTag(() => {
+            if (captureScriptKind !== "none" && tag === "script") {
+              processCapturedScript(captureScriptKind, scriptBuffer);
+              captureScriptKind = "none";
+              scriptBuffer = "";
+            }
+            skipDepth = Math.max(0, skipDepth - 1);
+          });
         },
         text(t) {
-          if (inJsonLd && currentJsonLd.length < 6000) {
-            currentJsonLd += t.text;
+          if (captureScriptKind !== "none" && scriptBuffer.length < 350_000) {
+            scriptBuffer += t.text;
           }
         }
       })
       .on("title", {
         element(el) {
           inTitle = true;
+          skipDepth += 1;
           el.onEndTag(() => {
             inTitle = false;
+            skipDepth = Math.max(0, skipDepth - 1);
           });
         },
         text(t) {
@@ -211,15 +389,14 @@ export async function extractFromHtmlResponse(response: Response, pageUrl: strin
           }
         }
       })
-      .on("h1, h2, h3, h4, p, li, span, div, td, th, strong, b, a, article, section", {
+      .on("h1, h2, h3, h4, h5, p, li, div, article, section, tr, td, br", {
         element() {
-          if (!inSkippedTag && textLen < MAX_TEXT_CHARS) {
-            textParts.push("\n");
-            textLen += 1;
-          }
-        },
+          if (skipDepth === 0) pushNewline();
+        }
+      })
+      .onDocument({
         text(t) {
-          if (!inSkippedTag && !inJsonLd && !inTitle) {
+          if (skipDepth === 0) {
             pushText(t.text);
           }
         }
@@ -234,58 +411,70 @@ export async function extractFromHtmlResponse(response: Response, pageUrl: strin
           const resolved = resolveImageUrl(src, pageUrl);
           if (!resolved) return;
           const alt = el.getAttribute("alt") ?? "";
-          const score = scoreFlyerImageCandidate(resolved, alt, el.getAttribute("width"), el.getAttribute("height"));
-          if (score > 0) {
-            const prev = imageCandidates.get(resolved) ?? -999;
-            if (score > prev) imageCandidates.set(resolved, score);
-          }
+          const w = parseInt(el.getAttribute("width") ?? "0", 10) || 0;
+          const h = parseInt(el.getAttribute("height") ?? "0", 10) || 0;
+          registerImage(resolved, alt, w, h);
+        }
+      })
+      .on("wow-image", {
+        element(el) {
+          const infoRaw = el.getAttribute("data-image-info");
+          if (!infoRaw) return;
+          const info = parseWixImageInfo(infoRaw);
+          if (!info) return;
+          const fullUrl = info.uri.startsWith("http")
+            ? info.uri
+            : `https://static.wixstatic.com/media/${info.uri}`;
+          registerImage(fullUrl, info.name, info.width, info.height);
         }
       })
       .on('meta[property="og:image"]', {
         element(el) {
           const resolved = resolveImageUrl(el.getAttribute("content"), pageUrl);
-          if (resolved) {
-            const score = scoreFlyerImageCandidate(resolved, "og image", null, null);
-            if (score > 0 && !imageCandidates.has(resolved)) {
-              imageCandidates.set(resolved, score);
-            }
-          }
+          if (resolved) registerImage(resolved, "og image", 0, 0);
         }
       });
 
-    // Consume transformed stream to execute HTMLRewriter handlers
     await rewriter.transform(response).text();
   } else {
-    // Lightweight fallback only for Node/Vitest unit testing where Cloudflare's native HTMLRewriter global is unavailable
-    const html = (await response.text()).slice(0, 250000);
+    // Lightweight fallback for Node/Vitest unit tests where Cloudflare's native HTMLRewriter global is unavailable
+    const html = (await response.text()).slice(0, 400_000);
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     if (titleMatch) title = titleMatch[1].replace(/\s+/g, " ").trim();
 
-    const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
-    for (const m of ldMatches) {
-      if (jsonLdBlocks.length < 5) jsonLdBlocks.push(m[1].trim().slice(0, 6000));
+    for (const m of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+      processCapturedScript("ld+json", m[1]);
+    }
+    const nextMatch = html.match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (nextMatch) processCapturedScript("next_data", nextMatch[1]);
+
+    const wixMatch = html.match(/<script[^>]*id=["']wix-warmup-data["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (wixMatch) processCapturedScript("wix_warmup", wixMatch[1]);
+
+    for (const m of html.matchAll(/<wow-image\b[^>]*data-image-info=["']([^"']+)["'][^>]*>/gi)) {
+      const info = parseWixImageInfo(m[1]);
+      if (info) {
+        const fullUrl = info.uri.startsWith("http")
+          ? info.uri
+          : `https://static.wixstatic.com/media/${info.uri}`;
+        registerImage(fullUrl, info.name, info.width, info.height);
+      }
     }
 
-    const imgMatches = html.matchAll(/<img\b([^>]+)>/gi);
-    for (const m of imgMatches) {
+    for (const m of html.matchAll(/<img\b([^>]+)>/gi)) {
       const attrs = m[1];
       const src =
         attrs.match(/\b(?:src|data-src)=["']([^"']+)["']/i)?.[1] ??
         attrs.match(/\bsrcset=["']([^"'\s,]+)/i)?.[1];
       const alt = attrs.match(/\balt=["']([^"']*)["']/i)?.[1] ?? "";
-      const w = attrs.match(/\bwidth=["']?(\d+)/i)?.[1] ?? null;
-      const h = attrs.match(/\bheight=["']?(\d+)/i)?.[1] ?? null;
+      const w = parseInt(attrs.match(/\bwidth=["']?(\d+)/i)?.[1] ?? "0", 10) || 0;
+      const h = parseInt(attrs.match(/\bheight=["']?(\d+)/i)?.[1] ?? "0", 10) || 0;
       const resolved = resolveImageUrl(src, pageUrl);
-      if (!resolved) continue;
-      const score = scoreFlyerImageCandidate(resolved, alt, w, h);
-      if (score > 0) {
-        const prev = imageCandidates.get(resolved) ?? -999;
-        if (score > prev) imageCandidates.set(resolved, score);
-      }
+      if (resolved) registerImage(resolved, alt, w, h);
     }
 
     const stripped = html
-      .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<(head|script|style|noscript|svg|template|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
       .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/article|\/section)[^>]*>/gi, "\n")
       .replace(/<[^>]+>/g, " ")
       .replace(/&amp;/g, "&")
@@ -295,12 +484,16 @@ export async function extractFromHtmlResponse(response: Response, pageUrl: strin
     pushText(stripped);
   }
 
-  const textContent = textParts
+  const rawBodyText = textParts
     .join(" ")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
-    .trim()
+    .trim();
+
+  const textContent = [rawBodyText, embeddedJsonDealsText.trim()]
+    .filter(Boolean)
+    .join("\n\n")
     .slice(0, MAX_TEXT_CHARS);
 
   const combinedForChecks = `${title}\n${textContent}`;

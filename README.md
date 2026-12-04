@@ -13,8 +13,8 @@ Designed from the ground up to run on the **Cloudflare Workers Free Tier** with 
    - Includes a curated mapping of major US chains to their weekly ad URLs (`src/lib/chains.ts`) plus fallback DuckDuckGo weekly ad search links for independent grocers.
 2. **Weekly Ad Extraction (URL + Seamless Fallback)**
    - Streams HTML using Cloudflare's native **`HTMLRewriter`** (zero heavy JS DOM parser, staying comfortably under the 10 ms Free CPU cap).
-   - Uses **Workers AI** (free 10k neurons/day) for text deal extraction, image-based flyer vision extraction (e.g. Wix flyers like World Fresh Market), and receipt scanning.
-   - Gracefully detects bot-blocked pages (e.g. ALDI) and store-picker gates (e.g. Price Chopper) and hands off directly to **Upload Flyer Screenshots** or **Paste Ad Text** through the exact same normalization pipeline.
+   - Uses **Workers AI** (free 10k neurons/day) for text deal extraction, image-based flyer vision extraction (including Wix flyers), and receipt scanning.
+   - Gracefully detects bot-blocked pages and store-picker gates and hands off directly to **Upload Flyer Screenshots** or **Paste Ad Text** through the exact same normalization pipeline.
    - Processes **one URL or one flyer image per request** to stay fast within Workers Free limits.
 3. **Layered Price Baselines**
    - Ships with a pre-seeded starter price book of ~59 common grocery staples plus brand-specific overrides (`Kraft`, `Kerrygold`, `Chobani`, `Rao's`, `Tide`, etc.) in D1.

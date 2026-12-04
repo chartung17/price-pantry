@@ -13,7 +13,7 @@
   },
   "vars": {
     "AI_TEXT_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
-    "AI_VISION_MODEL": "@cf/meta/llama-3.2-11b-vision-instruct",
+    "AI_VISION_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct",
     "APP_ENV": "development"
   },
   "d1_databases": [
