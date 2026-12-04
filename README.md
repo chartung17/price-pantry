@@ -18,7 +18,7 @@ Designed from the ground up to run on the **Cloudflare Workers Free Tier** with 
    - Processes **one URL or one flyer image per request** to stay fast within Workers Free limits.
 3. **Layered Price Baselines**
    - Ships with a pre-seeded starter price book of ~59 common grocery staples plus brand-specific overrides (`Kraft`, `Kerrygold`, `Chobani`, `Rao's`, `Tide`, etc.) in D1.
-   - Includes a weekly **Cron Trigger** (`0 9 * * 3`) and standalone CLI script (`npm run baselines:refresh`) to pull free **BLS CPI Average Retail Food Prices** and **USDA AMS** retail feature feeds.
+   - Includes a weekly **Cron Trigger** (`0 9 * * 3`) and `POST /api/baselines/refresh` endpoint (`src/lib/baselines-refresh.ts`) to pull free **BLS CPI Average Retail Food Prices** and **USDA AMS** retail feature feeds directly into D1.
    - Supports personal `localStorage` overrides with **JSON Import / Export** and **Receipt Photo Scanning** via Workers AI vision.
 4. **Unit-Price Deal Scoring & "Brand Matters" Toggle**
    - Global toggle between **Compare to Cheapest / Store Brand** (exposes pricey name-brand "sales" that still cost more than everyday store brand) and **Brand Matters** (compares against name-brand or brand-specific baselines).
@@ -40,14 +40,12 @@ price-pantry/
 ├── migrations/
 │   ├── 0001_initial_schema.sql      # D1 tables (caches, baselines, brand overrides, refresh log)
 │   └── 0002_seed_baselines.sql      # Starter price book (~59 staples + BLS/USDA series + brands)
-├── scripts/
-│   └── refresh-baselines.mjs        # CLI helper to pull fresh BLS CPI food prices into SQL
 ├── src/
 │   ├── index.ts                     # Lightweight /api/* router, Static Assets fallback, Cron handler
 │   ├── types.ts                     # Shared TypeScript interfaces & Worker Env bindings
 │   ├── lib/
 │   │   ├── ai.ts                    # Workers AI text/vision/receipt prompts + local heuristic fallback
-│   │   ├── baselines-refresh.ts     # BLS CPI v1 & USDA AMS refresh logic
+│   │   ├── baselines-refresh.ts     # BLS CPI v1 & USDA AMS refresh logic (Cron & API)
 │   │   ├── chains.ts                # Curated grocery chain ad URLs & store-brand detector
 │   │   ├── html-extract.ts          # Streaming HTMLRewriter extractor + bot/store-picker detector
 │   │   ├── http.ts                  # JSON responses, CORS, SHA-256, SSRF-safe URL validation
@@ -108,11 +106,13 @@ npm run typecheck
 npm test
 ```
 
-### 4. Optional: Generate fresh BLS CPI baseline SQL locally
+### 4. Optional: Test the weekly BLS / USDA baseline refresh locally
+
+Click **Sync BLS / USDA** in the **Price Book** tab (which calls `POST /api/baselines/refresh`), or test the Cron Trigger directly with Wrangler:
 
 ```bash
-npm run baselines:refresh
-npx wrangler d1 execute price-pantry-db --local --file=./bls-refresh.sql
+npx wrangler dev --test-scheduled
+curl "http://localhost:8787/__scheduled?cron=0+9+*+*+3"
 ```
 
 ---

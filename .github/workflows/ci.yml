@@ -34,13 +34,12 @@ jobs:
       - name: Run unit & Worker route tests
         run: npm test
 
-      - name: Syntax-check static frontend JS & scripts
+      - name: Syntax-check static frontend JS
         run: |
           node --check public/js/api.js
           node --check public/js/scoring-client.js
           node --check public/js/storage.js
           node --check public/js/app.js
-          node --check scripts/refresh-baselines.mjs
 
       - name: Verify local D1 migrations
         run: npm run db:migrate:local

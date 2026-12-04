@@ -1,7 +1,7 @@
 -- Starter Price Book for Price Pantry (~56 everyday US grocery staples)
 -- Store-brand vs name-brand everyday baselines normalized to unit price ($/unit).
 -- Includes real BLS CPI Average Retail Food Price series IDs & USDA AMS commodity hints
--- for automated weekly refreshes via Cron Trigger or scripts/refresh-baselines.mjs.
+-- for automated weekly refreshes via the Worker Cron Trigger (or POST /api/baselines/refresh).
 
 INSERT OR REPLACE INTO baseline_prices (
   canonical_item, display_name, category, unit,
