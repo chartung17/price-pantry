@@ -20,7 +20,7 @@
     {
       "binding": "DB",
       "database_name": "price-pantry-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "4d8e00f8-6481-4b23-abe2-d27a18334217",
       "migrations_dir": "migrations"
     }
   ],
