@@ -34,6 +34,10 @@ describe("parseOfferPrice", () => {
     expect(parseOfferPrice("2/$5")).toEqual({ effectiveUnitTotalPrice: 2.5, minQty: 2 });
     expect(parseOfferPrice("3 for $10")).toEqual({ effectiveUnitTotalPrice: 3.3333, minQty: 3 });
     expect(parseOfferPrice("99¢")).toEqual({ effectiveUnitTotalPrice: 0.99, minQty: 1 });
+    expect(parseOfferPrice("Expires 12/5/2026 $4.98 w/ H PERKS card")).toEqual({
+      effectiveUnitTotalPrice: 4.98,
+      minQty: 1
+    });
   });
 });
 

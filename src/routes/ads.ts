@@ -63,9 +63,11 @@ async function fetchImageSafely(imageUrl: string): Promise<{ bytes: Uint8Array; 
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      Accept: "image/avif,image/webp,image/png,image/jpeg,*/*"
+      // Prefer JPEG/PNG over AVIF so vision models can always decode the image
+      Accept: "image/jpeg,image/png,image/webp,*/*"
     },
-    redirect: "follow"
+    redirect: "follow",
+    signal: AbortSignal.timeout(10000)
   });
 
   if (!resp.ok) return null;
@@ -97,20 +99,22 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
   const normalizedUrl = check.url.toString();
   const chainMatch = matchChainByUrl(normalizedUrl);
   const storeNameHint = body.storeName?.trim() || chainMatch?.name || extractDomainLabel(normalizedUrl);
-  const urlHash = await sha256Hex(normalizedUrl);
+  const urlHash = await sha256Hex(`v2:${normalizedUrl}`);
 
-  // 1. Check D1 ad_cache
+  // 1. Check D1 ad_cache (only successful extractions are cached)
   if (!body.forceRefresh) {
     try {
       const cached = await env.DB.prepare(
-        `SELECT payload_json FROM ad_cache WHERE url_hash = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+        `SELECT payload_json FROM ad_cache WHERE url_hash = ? AND status = 'ok' AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
       )
         .bind(urlHash)
         .first<{ payload_json: string }>();
 
       if (cached) {
         const parsed = JSON.parse(cached.payload_json) as AdExtractionResponse;
-        return jsonResponse({ ...parsed, cached: true });
+        if (parsed.deals && parsed.deals.length > 0) {
+          return jsonResponse({ ...parsed, cached: true });
+        }
       }
     } catch (err) {
       console.warn("ad_cache lookup failed:", err);
@@ -127,7 +131,8 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9"
       },
-      redirect: "follow"
+      redirect: "follow",
+      signal: AbortSignal.timeout(12000)
     });
   } catch (err) {
     const fallback: AdExtractionResponse = {
@@ -152,9 +157,9 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
       fallback_reason: "bot_blocked",
       message: `${storeNameHint} blocked automated fetching from cloud servers (HTTP ${pageResp.status}). Take a quick screenshot of the weekly ad or copy-paste its text below to extract deals immediately.`,
       suggested_fallback: "screenshot_or_text",
-      deals: []
+      deals: [],
+      debug: { http_status: pageResp.status }
     };
-    await cacheAdResult(env, urlHash, normalizedUrl, fallback, 2);
     return jsonResponse(fallback);
   }
 
@@ -180,20 +185,31 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
       valid_from: aiOut.valid_from,
       valid_through: aiOut.valid_through,
       deals: aiOut.deals,
+      debug: { http_status: pageResp.status, ...(aiOut.ai_error ? { ai_error: aiOut.ai_error } : {}) },
       ...(aiOut.deals.length === 0
         ? {
             fallback_reason: "no_deals_found",
-            message: "No deals could be read from that image automatically. Try cropping closer to the price grid or pasting text.",
+            message: aiOut.ai_error
+              ? `Vision AI could not read that image (${aiOut.ai_error}). Try uploading a cropped screenshot or pasting text.`
+              : "No deals could be read from that image automatically. Try cropping closer to the price grid or pasting text.",
             suggested_fallback: "screenshot_or_text"
           }
         : {})
     };
-    await cacheAdResult(env, urlHash, normalizedUrl, result, result.status === "ok" ? 12 : 1);
+    if (result.status === "ok" && result.deals.length > 0) {
+      await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
+    }
     return jsonResponse(result);
   }
 
   // 5. Stream HTML via Cloudflare's native HTMLRewriter (stays under 10ms CPU limit)
   const summary = await extractFromHtmlResponse(pageResp, normalizedUrl);
+  const baseDebug = {
+    http_status: pageResp.status,
+    text_chars: summary.textContent.length,
+    price_mentions: summary.priceMentionsCount,
+    flyer_images_found: summary.flyerImageUrls.length
+  };
 
   if (summary.botBlocked) {
     const fallback: AdExtractionResponse = {
@@ -203,9 +219,9 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
       fallback_reason: "bot_blocked",
       message: `${storeNameHint} returned a bot-verification challenge page. Open the ad in your browser, grab screenshots (or copy-paste the deals text), and drop them into the fallback extractor below.`,
       suggested_fallback: "screenshot_or_text",
-      deals: []
+      deals: [],
+      debug: baseDebug
     };
-    await cacheAdResult(env, urlHash, normalizedUrl, fallback, 2);
     return jsonResponse(fallback);
   }
 
@@ -217,11 +233,13 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
       fallback_reason: "store_picker",
       message: `${storeNameHint} requires picking a local store in the browser before displaying weekly ad prices. Select your store in a browser tab, then upload screenshots or paste the deal text below.`,
       suggested_fallback: "screenshot_or_text",
-      deals: []
+      deals: [],
+      debug: baseDebug
     };
-    await cacheAdResult(env, urlHash, normalizedUrl, fallback, 2);
     return jsonResponse(fallback);
   }
+
+  let lastAiError: string | undefined;
 
   // 6. Structured HTML text extraction path (e.g. Hy-Vee cards)
   if (summary.priceMentionsCount >= 2 || summary.jsonLdBlocks.length > 0) {
@@ -234,6 +252,7 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
       .join("\n");
 
     const aiOut = await extractDealsFromTextWithAI(env, combinedInput, storeNameHint);
+    if (aiOut.ai_error) lastAiError = aiOut.ai_error;
     if (aiOut.deals.length > 0) {
       const result: AdExtractionResponse = {
         status: "ok",
@@ -243,7 +262,8 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
         valid_from: aiOut.valid_from || summary.detectedDates.valid_from,
         valid_through: aiOut.valid_through || summary.detectedDates.valid_through,
         deals: aiOut.deals,
-        additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined
+        additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined,
+        debug: baseDebug
       };
       await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
       return jsonResponse(result);
@@ -252,7 +272,7 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
 
   // 7. Image-based flyer page path (e.g. World Fresh Market on Wix)
   // Process only the PRIMARY flyer image in this request to respect the 10ms CPU cap,
-  // and return remaining flyer image URLs so the client can fetch them 1-per-request.
+  // and return remaining flyer image URLs so the client can scan them 1-per-request.
   if (summary.flyerImageUrls.length > 0) {
     const primaryImageUrl = summary.flyerImageUrls[0];
     const remainingImages = summary.flyerImageUrls.slice(1, 6);
@@ -265,6 +285,7 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
         fetchedImage.mimeType,
         storeNameHint
       );
+      if (visionOut.ai_error) lastAiError = visionOut.ai_error;
 
       if (visionOut.deals.length > 0) {
         const result: AdExtractionResponse = {
@@ -276,11 +297,14 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
           valid_from: visionOut.valid_from || summary.detectedDates.valid_from,
           valid_through: visionOut.valid_through || summary.detectedDates.valid_through,
           deals: visionOut.deals,
-          additional_flyer_images: remainingImages.length > 0 ? remainingImages : undefined
+          additional_flyer_images: remainingImages.length > 0 ? remainingImages : undefined,
+          debug: baseDebug
         };
         await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
         return jsonResponse(result);
       }
+    } else {
+      lastAiError = "Could not download the detected flyer image (blocked or exceeded 4.5 MB).";
     }
   }
 
@@ -304,7 +328,8 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
               extraction_mode: "browser-rendering",
               valid_from: aiOut.valid_from || renderedSummary.detectedDates.valid_from,
               valid_through: aiOut.valid_through || renderedSummary.detectedDates.valid_through,
-              deals: aiOut.deals
+              deals: aiOut.deals,
+              debug: baseDebug
             };
             await cacheAdResult(env, urlHash, normalizedUrl, result, 24);
             return jsonResponse(result);
@@ -316,18 +341,26 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
     }
   }
 
-  // 9. Graceful fallback for JS-rendered SPAs or empty extractions
+  // 9. Graceful fallback with honest diagnostics (never cached in D1)
+  const reason = summary.flyerImageUrls.length > 0 ? "no_deals_found" : "js_required";
+  const message =
+    summary.flyerImageUrls.length > 0
+      ? lastAiError
+        ? `Found ${summary.flyerImageUrls.length} image(s) on ${storeNameHint}, but Workers AI vision failed (${lastAiError}). You can try scanning another discovered image below, or upload screenshots directly.`
+        : `Found ${summary.flyerImageUrls.length} image(s) on ${storeNameHint}, but the top image didn't contain readable prices. Try scanning the next discovered image below, or upload flyer screenshots directly.`
+      : `${storeNameHint} loaded no readable prices in the initial HTML (likely client-rendered JavaScript). Upload flyer screenshots or paste deal text below — it uses the exact same AI normalization pipeline.`;
+
   const fallback: AdExtractionResponse = {
     status: "fallback_required",
     source_url: normalizedUrl,
     store_name: storeNameHint,
-    fallback_reason: "js_required",
-    message: `This page appears to load its weekly ad dynamically with JavaScript (or had no readable prices in the initial HTML). Upload flyer screenshots or paste deal text below — it uses the exact same AI normalization pipeline.`,
+    fallback_reason: reason,
+    message,
     suggested_fallback: "screenshot_or_text",
     additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined,
-    deals: []
+    deals: [],
+    debug: { ...baseDebug, ...(lastAiError ? { ai_error: lastAiError } : {}) }
   };
-  await cacheAdResult(env, urlHash, normalizedUrl, fallback, 1);
   return jsonResponse(fallback);
 }
 
@@ -431,12 +464,15 @@ export async function handleExtractImage(request: Request, env: Env): Promise<Re
     valid_from: aiOut.valid_from,
     valid_through: aiOut.valid_through,
     deals: aiOut.deals,
+    ...(aiOut.ai_error ? { debug: { ai_error: aiOut.ai_error } } : {}),
     ...(aiOut.deals.length === 0
       ? {
           fallback_reason: "no_deals_found",
-          message: env.AI
-            ? "Workers AI could not detect readable deals in that image. Try cropping to a single section of the flyer or pasting the text."
-            : "Vision extraction requires Cloudflare Workers AI (run `npm run dev:remote` or deploy to Cloudflare). You can paste ad text or load the sample ad in offline local mode."
+          message: aiOut.ai_error
+            ? `Vision AI error: ${aiOut.ai_error}`
+            : env.AI
+              ? "Workers AI could not detect readable deals in that image. Try cropping to a single section of the flyer or pasting the text."
+              : "Vision extraction requires Cloudflare Workers AI (run `npm run dev:remote` or deploy to Cloudflare). You can paste ad text or load the sample ad in offline local mode."
         }
       : {})
   };

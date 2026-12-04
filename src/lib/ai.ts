@@ -5,7 +5,7 @@ import { matchCanonicalItem } from "./scoring";
 import { computeUnitPrice, normalizeRawUnit, parseOfferPrice, parsePackageSize, roundUnitPrice } from "./units";
 
 const DEFAULT_TEXT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
-const DEFAULT_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+const DEFAULT_VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
 const CANONICAL_SLUGS_HINT = [
   "milk_whole", "eggs_large", "butter_salted", "cheddar_cheese_block", "mozzarella_shredded",
@@ -48,9 +48,9 @@ Return ONLY a valid JSON object matching this exact structure (no markdown fence
   ]
 }
 Rules:
-- For multi-buy offers like "2/$5", set price to per-item price (2.50) and min_qty to 2.
-- If a deal mentions PERKS, loyalty card, digital coupon, Club price, or Plus Card, set loyalty_required=true and fill loyalty_program.
-- Only include real grocery deals with a numeric price. Skip store hours, disclaimers, and navigation text.`;
+- For multi-buy offers like "2/$5" or "3 for $17.97", set price to per-item price (2.50 or 5.99) and min_qty to 2 or 3.
+- If a deal shows both a regular price and a lower PERKS / loyalty card price (e.g. "$5.48" and "$4.98 w/ H PERKS card, 40 oz."), set price to the lower loyalty price (4.98), regular_price to 5.48, loyalty_required=true, and loyalty_program="Hy-Vee PERKS".
+- Only include priced grocery items. Skip clip-only dollar-off coupons ("Save $1.00 when you buy TWO..."), store hours, navigation links, and disclaimers.`;
 
 const RECEIPT_SYSTEM_PROMPT = `You extract purchased grocery items from a receipt image into strict JSON.
 Return ONLY a valid JSON object (no markdown fences):
@@ -78,6 +78,7 @@ export interface AiExtractionOutput {
   valid_through: string | null;
   deals: ExtractedDeal[];
   mode: ExtractionMode;
+  ai_error?: string;
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -111,7 +112,13 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
-function coerceDeal(raw: Record<string, unknown>, idx: number, storeName: string | null, validFrom: string | null, validThrough: string | null): ExtractedDeal | null {
+function coerceDeal(
+  raw: Record<string, unknown>,
+  idx: number,
+  storeName: string | null,
+  validFrom: string | null,
+  validThrough: string | null
+): ExtractedDeal | null {
   const rawTitle = String(raw.raw_title ?? raw.display_name ?? "").trim();
   const displayName = String(raw.display_name ?? rawTitle).trim();
   const price = Number(raw.price);
@@ -122,7 +129,6 @@ function coerceDeal(raw: Record<string, unknown>, idx: number, storeName: string
   const brand = typeof raw.brand === "string" && raw.brand.trim() ? raw.brand.trim() : null;
   const isStoreBrand = Boolean(raw.is_store_brand) || isKnownStoreBrand(brand, storeName);
 
-  // Determine package size & unit
   let packageSize = Number(raw.package_size);
   let packageUnit: NormalizedUnit | null = null;
   if (typeof raw.package_unit === "string") {
@@ -146,7 +152,8 @@ function coerceDeal(raw: Record<string, unknown>, idx: number, storeName: string
     }
   }
 
-  const canonicalFromAi = typeof raw.canonical_item === "string" && raw.canonical_item.trim() ? raw.canonical_item.trim() : null;
+  const canonicalFromAi =
+    typeof raw.canonical_item === "string" && raw.canonical_item.trim() ? raw.canonical_item.trim() : null;
   const matched = matchCanonicalItem(`${displayName} ${rawTitle}`);
   const canonicalItem = canonicalFromAi ?? matched?.canonical_item ?? null;
   const category =
@@ -157,7 +164,8 @@ function coerceDeal(raw: Record<string, unknown>, idx: number, storeName: string
   const minQtyRaw = Number(raw.min_qty);
   const minQty = Number.isFinite(minQtyRaw) && minQtyRaw >= 1 ? Math.round(minQtyRaw) : 1;
   const regularPriceRaw = Number(raw.regular_price);
-  const regularPrice = Number.isFinite(regularPriceRaw) && regularPriceRaw > price ? roundUnitPrice(regularPriceRaw) : null;
+  const regularPrice =
+    Number.isFinite(regularPriceRaw) && regularPriceRaw > price ? roundUnitPrice(regularPriceRaw) : null;
 
   const loyaltyProgram =
     typeof raw.loyalty_program === "string" && raw.loyalty_program.trim() ? raw.loyalty_program.trim() : null;
@@ -188,77 +196,196 @@ function coerceDeal(raw: Record<string, unknown>, idx: number, storeName: string
 }
 
 /**
+ * Strips repetitive UI/coupon boilerplate and prioritizes priced deal blocks
+ * so Workers AI gets dense, high-signal grocery deals within its prompt budget.
+ */
+export function compactAdTextForAi(rawText: string, maxChars = 13500): string {
+  const noiseLineRe =
+    /^(shop items?|log in(?: to clip)?|sign up now!?|show more|see all|view print ads|filter & sort|sort by|relevance|privacy policy|terms of use|cookie|all rights reserved|create your shopping list|get deals in your inbox|choose your news.*)$/i;
+  const couponLineRe = /^(?:save\s+\$[\d.]+|\$[\d.]+\s+off)\b/i;
+
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !noiseLineRe.test(l) && !/ image$/i.test(l));
+
+  // If already compact, keep everything
+  const joined = lines.join("\n");
+  if (joined.length <= maxChars) return joined;
+
+  // Otherwise keep date headers + windows around priced non-coupon lines
+  const priceLineRe = /\$\s*\d+(?:\.\d{2})?|\b\d+\s*(?:\/|for)\s*\$\d+|\b\d{1,2}\s*¢/i;
+  const dateLineRe = /\b(valid|expires?|good\s+thru|weekly\s+ad|\d{1,2}\/\d{1,2}\/\d{2,4})\b/i;
+  const keepIndices = new Set<number>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (dateLineRe.test(line) && i < 20) {
+      keepIndices.add(i);
+    }
+    if (priceLineRe.test(line) && !couponLineRe.test(line) && !/^when you buy\b/i.test(line)) {
+      if (i > 0 && !couponLineRe.test(lines[i - 1])) keepIndices.add(i - 1);
+      keepIndices.add(i);
+      if (i + 1 < lines.length && !couponLineRe.test(lines[i + 1])) keepIndices.add(i + 1);
+      if (i + 2 < lines.length && /^expires?\b/i.test(lines[i + 2])) keepIndices.add(i + 2);
+    }
+  }
+
+  const focused = Array.from(keepIndices)
+    .sort((a, b) => a - b)
+    .map((i) => lines[i])
+    .join("\n");
+
+  return (focused.length >= 200 ? focused : joined).slice(0, maxChars);
+}
+
+const KNOWN_BRANDS = [
+  "Kraft", "Kerrygold", "Chobani", "Fage", "Barilla", "Rao's", "Jif", "Heinz",
+  "Philadelphia", "Coca-Cola", "Pepsi", "Lay's", "Frito-Lay", "Tide", "Bounty",
+  "Tillamook", "Land O Lakes", "Tropicana", "Simply", "Folgers", "Starbucks",
+  "General Mills", "Kellogg's", "Quaker", "Tyson", "Perdue", "Hormel", "Oscar Mayer",
+  "Dole", "Driscoll's", "Dannon", "Farmland", "Kemps", "Campbell's", "Knorr",
+  "Blue Bunny", "Jack's", "Just Bare", "Marie Callender's", "Hy-Vee", "Gustare Vita",
+  "Best Choice", "Great Value", "Friendly Farms", "Simply Nature", "Kirkland",
+  "Good & Gather", "Kroger", "Simple Truth", "Signature Select"
+];
+
+function detectBrand(title: string): string | null {
+  for (const candidate of KNOWN_BRANDS) {
+    const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`\\b${escaped}\\b`, "i").test(title)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
  * Fast, zero-dependency local heuristic parser used when Workers AI is unavailable
- * (e.g., offline `wrangler dev` local mode without `--remote`) or returns empty output.
+ * or returns empty output. Handles both single-line pasted ads and multi-line cards
+ * like Hy-Vee (`$5.48` / `Hy-Vee Peanut Butter` / `Expires 12/5/2026 $4.98 w/ H PERKS card, 40 oz.`).
  */
 export function heuristicParseDealsFromText(text: string, storeNameHint?: string | null): AiExtractionOutput {
   const dates = extractDateRangeFromText(text);
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length >= 4);
+    .filter((l) => l.length >= 2 && !/^(shop items?|log in(?: to clip)?|show more)$/i.test(l) && !/ image$/i.test(l));
 
   const deals: ExtractedDeal[] = [];
-  const loyaltyRe = /\b(perks|loyalty|digital\s+coupon|club\s+price|plus\s+card|mvp|for\s+u|mperks|with\s+card|member\s+price)\b/i;
+  const loyaltyRe =
+    /\b(h\s+perks|hy-?vee\s+perks|perks|loyalty|digital\s+coupon|club\s+price|plus\s+card|mvp|for\s+u|mperks|with\s+card|member\s+price)\b/i;
   const regPriceRe = /\b(?:reg(?:ular)?\.?|was|orig\.?)\s*\$?\s*(\d+(?:\.\d{2})?)/i;
+  const standalonePriceRe = /^(?:\$\s*\d+(?:\.\d{2})?(?:\s*(?:\/|per)\s*lb\.?)?|\d+\s*(?:\/|for)\s*\$\s*\d+(?:\.\d{2})?)$/i;
+  const couponSkipRe = /\b(save\s+\$|save\s+up\s+to|\$\d+(?:\.\d{2})?\s+off|when\s+you\s+buy|minimum\s+purchase|gift\s+card|delivery\s+fee|spend\s+\$\d+)\b/i;
 
   for (let i = 0; i < lines.length && deals.length < 60; i++) {
     let line = lines[i];
-    let offer = parseOfferPrice(line);
 
-    // If this line has no price, check if the next line is a standalone price (common in HTML card extractions)
-    if (!offer && i + 1 < lines.length && lines[i + 1].length <= 36) {
-      const nextOffer = parseOfferPrice(lines[i + 1]);
-      if (nextOffer) {
-        line = `${line} ${lines[i + 1]}`;
-        offer = nextOffer;
+    // Skip clip-only manufacturer coupons
+    if (couponSkipRe.test(line)) continue;
+
+    // Pattern A: Hy-Vee vertical card layout:
+    //   Line i:   "$5.48" or "2 for $3.00" or "$1.68 per lb."
+    //   Line i+1: "Hy-Vee Peanut Butter"
+    //   Line i+2: "Expires 12/5/2026 $4.98 w/ H PERKS card, 40 oz."
+    if (standalonePriceRe.test(line) && i + 1 < lines.length && !standalonePriceRe.test(lines[i + 1])) {
+      const priceLine = line;
+      const titleLine = lines[i + 1];
+      let detailLine = "";
+      if (i + 2 < lines.length && /^expires?\b/i.test(lines[i + 2])) {
+        detailLine = lines[i + 2];
+        i += 2;
+      } else {
         i += 1;
+      }
+
+      if (couponSkipRe.test(titleLine) || titleLine.length < 3 || titleLine.length > 110) continue;
+
+      const baseOffer = parseOfferPrice(priceLine);
+      if (!baseOffer) continue;
+
+      // Check if detailLine contains a lower PERKS / loyalty card price
+      const loyaltyMatch = detailLine.match(loyaltyRe);
+      const detailOffer = loyaltyMatch ? parseOfferPrice(detailLine) : null;
+
+      let finalPrice = baseOffer.effectiveUnitTotalPrice;
+      let regularPrice: number | null = null;
+      let minQty = baseOffer.minQty;
+      if (detailOffer && detailOffer.effectiveUnitTotalPrice < finalPrice) {
+        regularPrice = finalPrice;
+        finalPrice = detailOffer.effectiveUnitTotalPrice;
+      }
+
+      const parsedSize =
+        parsePackageSize(`${titleLine} ${priceLine} ${detailLine}`) ?? { size: 1, unit: "ct" as NormalizedUnit };
+      const brand = detectBrand(titleLine);
+      const matched = matchCanonicalItem(titleLine);
+
+      const deal = coerceDeal(
+        {
+          raw_title: `${titleLine} — ${priceLine}${detailLine ? ` (${detailLine})` : ""}`,
+          display_name: titleLine,
+          canonical_item: matched?.canonical_item ?? null,
+          category: matched?.category ?? "Other",
+          brand,
+          is_store_brand: isKnownStoreBrand(brand, storeNameHint),
+          price: finalPrice,
+          regular_price: regularPrice,
+          package_size: parsedSize.size,
+          package_unit: parsedSize.unit,
+          min_qty: minQty,
+          loyalty_required: Boolean(loyaltyMatch),
+          loyalty_program: loyaltyMatch ? (storeNameHint?.toLowerCase().includes("hy-vee") ? "Hy-Vee PERKS" : loyaltyMatch[0]) : null
+        },
+        deals.length,
+        storeNameHint ?? null,
+        dates.valid_from,
+        dates.valid_through
+      );
+      if (deal) deals.push(deal);
+      continue;
+    }
+
+    // Pattern B: Inline deal ("Kraft Shredded Cheddar Cheese 8 oz 2/$5 (Reg. $3.99)")
+    if (/^expires?\b/i.test(line)) continue;
+    let offer = parseOfferPrice(line);
+    if (!offer && i + 1 < lines.length && lines[i + 1].length <= 40) {
+      const nextLine = lines[i + 1];
+      const nextIsVerticalCard =
+        standalonePriceRe.test(nextLine) && i + 2 < lines.length && !standalonePriceRe.test(lines[i + 2]) &&
+        i + 3 < lines.length && /^expires?\b/i.test(lines[i + 3]);
+      if (!nextIsVerticalCard) {
+        const nextOffer = parseOfferPrice(nextLine);
+        if (nextOffer && !couponSkipRe.test(nextLine)) {
+          line = `${line} ${nextLine}`;
+          offer = nextOffer;
+          i += 1;
+        }
       }
     }
 
     if (!offer) continue;
-
-    // Skip lines that look purely like store promos/disclaimers
-    if (/\b(save\s+up\s+to|minimum\s+purchase|gift\s+card|delivery\s+fee|spend\s+\$\d+)\b/i.test(line)) {
-      continue;
-    }
 
     const regMatch = line.match(regPriceRe);
     const regularPrice = regMatch ? parseFloat(regMatch[1]) : null;
     const loyaltyMatch = line.match(loyaltyRe);
     const parsedSize = parsePackageSize(line) ?? { size: 1, unit: "ct" as NormalizedUnit };
 
-    // Clean title by stripping price & promo suffixes
     const cleanTitle = line
       .replace(regPriceRe, "")
       .replace(/\b\d+\s*(?:\/|for)\s*\$\s*\d+(?:\.\d{1,2})?/gi, "")
-      .replace(/\$\s*\d+(?:\.\d{1,2})?(?:\s*\/\s*(?:lb|ea|oz))?/gi, "")
+      .replace(/\$\s*\d+(?:\.\d{1,2})?(?:\s*(?:\/|per)\s*(?:lb\.?|ea|oz))?/gi, "")
       .replace(/\b\d{1,2}\s*¢/gi, "")
-      .replace(/\b(with\s+)?(hy-?vee\s+perks|digital\s+coupon|loyalty\s+card|club\s+price|perks\s+price|sale)\b/gi, "")
+      .replace(/\bexpires?\s+\d{1,2}\/\d{1,2}\/\d{2,4}/gi, "")
+      .replace(/\b(with\s+|w\/\s*)?(h\s+perks\s+card|hy-?vee\s+perks|digital\s+coupon|loyalty\s+card|club\s+price|perks\s+price|sale)\b/gi, "")
       .replace(/[|•–—-]+/g, " ")
       .replace(/\s{2,}/g, " ")
       .trim();
 
-    if (cleanTitle.length < 3) continue;
+    if (cleanTitle.length < 3 || cleanTitle.length > 120) continue;
 
-    // Try extracting a leading brand if present (e.g., "Kraft Mac & Cheese", "Hy-Vee Butter")
-    const knownBrands = [
-      "Kraft", "Kerrygold", "Chobani", "Fage", "Barilla", "Rao's", "Jif", "Heinz",
-      "Philadelphia", "Coca-Cola", "Pepsi", "Lay's", "Tide", "Bounty", "Tillamook",
-      "Land O Lakes", "Tropicana", "Simply", "Folgers", "Starbucks", "General Mills",
-      "Kellogg's", "Quaker", "Tyson", "Perdue", "Hormel", "Oscar Mayer", "Dole",
-      "Driscoll's", "Hy-Vee", "Best Choice", "Great Value", "Friendly Farms",
-      "Simply Nature", "Kirkland", "Good & Gather", "Kroger", "Simple Truth", "Signature Select"
-    ];
-    let brand: string | null = null;
-    for (const candidate of knownBrands) {
-      const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`\\b${escaped}\\b`, "i").test(cleanTitle)) {
-        brand = candidate;
-        break;
-      }
-    }
-
+    const brand = detectBrand(cleanTitle);
     const matched = matchCanonicalItem(cleanTitle);
     const deal = coerceDeal(
       {
@@ -298,6 +425,7 @@ function readAiTextResponse(result: unknown): string {
   if (result && typeof result === "object") {
     const obj = result as Record<string, unknown>;
     if (typeof obj.response === "string") return obj.response;
+    if (obj.response && typeof obj.response === "object") return JSON.stringify(obj.response);
     if (typeof obj.description === "string") return obj.description;
     if (Array.isArray(obj.choices) && obj.choices[0] && typeof obj.choices[0] === "object") {
       const msg = (obj.choices[0] as Record<string, unknown>).message as Record<string, unknown> | undefined;
@@ -312,8 +440,9 @@ export async function extractDealsFromTextWithAI(
   rawText: string,
   storeNameHint?: string | null
 ): Promise<AiExtractionOutput> {
-  const trimmed = rawText.trim().slice(0, 14000);
-  const detectedDates = extractDateRangeFromText(trimmed);
+  const detectedDates = extractDateRangeFromText(rawText);
+  const compacted = compactAdTextForAi(rawText, 13500);
+  let aiError: string | undefined;
 
   if (env.AI) {
     try {
@@ -323,10 +452,10 @@ export async function extractDealsFromTextWithAI(
           { role: "system", content: DEAL_EXTRACTION_SYSTEM_PROMPT },
           {
             role: "user",
-            content: `Store hint: ${storeNameHint || "Unknown"}\n\nExtract all grocery deals from this weekly ad text:\n\n${trimmed}`
+            content: `Store hint: ${storeNameHint || "Unknown"}\n\nExtract all grocery deals from this weekly ad text:\n\n${compacted}`
           }
         ],
-        max_tokens: 2048,
+        max_tokens: 2400,
         temperature: 0.1
       } as Record<string, unknown>);
 
@@ -357,11 +486,18 @@ export async function extractDealsFromTextWithAI(
         }
       }
     } catch (err) {
-      console.warn("Workers AI text extraction fell back to local heuristic:", err);
+      aiError = err instanceof Error ? err.message : String(err);
+      console.warn("Workers AI text extraction fell back to local heuristic:", aiError);
     }
   }
 
-  return heuristicParseDealsFromText(trimmed, storeNameHint);
+  const fallback = heuristicParseDealsFromText(compacted, storeNameHint);
+  return {
+    ...fallback,
+    valid_from: fallback.valid_from ?? detectedDates.valid_from,
+    valid_through: fallback.valid_through ?? detectedDates.valid_through,
+    ...(aiError ? { ai_error: aiError } : {})
+  };
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -385,12 +521,14 @@ export async function extractDealsFromImageWithAI(
       valid_from: null,
       valid_through: null,
       deals: [],
-      mode: "local-heuristic"
+      mode: "local-heuristic",
+      ai_error: "Workers AI binding is not available in offline local mode."
     };
   }
 
   const model = (env.AI_VISION_MODEL || DEFAULT_VISION_MODEL) as keyof AiModels;
-  const dataUri = `data:${mimeType};base64,${uint8ToBase64(imageBytes)}`;
+  const normalizedMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+  const dataUri = `data:${normalizedMime};base64,${uint8ToBase64(imageBytes)}`;
 
   try {
     const aiResp = await env.AI.run(model, {
@@ -401,7 +539,7 @@ export async function extractDealsFromImageWithAI(
           content: [
             {
               type: "text",
-              text: `Store hint: ${storeNameHint || "Unknown"}. Read this grocery weekly ad flyer image carefully and extract every visible deal, its price, package size, brand, loyalty requirement, and any ad valid dates into the required JSON.`
+              text: `Store hint: ${storeNameHint || "Unknown"}. Read this grocery weekly ad flyer image carefully and extract every visible deal, its price, package size/unit, brand, loyalty requirement, and any ad valid dates into the required JSON.`
             },
             {
               type: "image_url",
@@ -410,7 +548,7 @@ export async function extractDealsFromImageWithAI(
           ]
         }
       ],
-      max_tokens: 2048,
+      max_tokens: 2400,
       temperature: 0.1
     } as Record<string, unknown>);
 
@@ -444,30 +582,47 @@ export async function extractDealsFromImageWithAI(
       const normalized = await extractDealsFromTextWithAI(env, responseText, storeNameHint);
       return { ...normalized, mode: "workers-ai-vision" };
     }
-  } catch (err) {
-    console.warn("Workers AI vision extraction error:", err);
-  }
 
-  return {
-    store_name: storeNameHint ?? null,
-    valid_from: null,
-    valid_through: null,
-    deals: [],
-    mode: "workers-ai-vision"
-  };
+    return {
+      store_name: storeNameHint ?? null,
+      valid_from: null,
+      valid_through: null,
+      deals: [],
+      mode: "workers-ai-vision",
+      ai_error: `Vision model (${String(model)}) returned empty or unparseable output.`
+    };
+  } catch (err) {
+    const aiError = err instanceof Error ? err.message : String(err);
+    console.warn("Workers AI vision extraction error:", aiError);
+    return {
+      store_name: storeNameHint ?? null,
+      valid_from: null,
+      valid_through: null,
+      deals: [],
+      mode: "workers-ai-vision",
+      ai_error: aiError
+    };
+  }
 }
 
 export async function extractReceiptFromImageWithAI(
   env: Env,
   imageBytes: Uint8Array,
   mimeType: string
-): Promise<{ store_name: string | null; purchase_date: string | null; items: ReceiptItem[]; mode: ExtractionMode }> {
+): Promise<{
+  store_name: string | null;
+  purchase_date: string | null;
+  items: ReceiptItem[];
+  mode: ExtractionMode;
+  ai_error?: string;
+}> {
   if (!env.AI) {
     return { store_name: null, purchase_date: null, items: [], mode: "local-heuristic" };
   }
 
   const model = (env.AI_VISION_MODEL || DEFAULT_VISION_MODEL) as keyof AiModels;
-  const dataUri = `data:${mimeType};base64,${uint8ToBase64(imageBytes)}`;
+  const normalizedMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+  const dataUri = `data:${normalizedMime};base64,${uint8ToBase64(imageBytes)}`;
 
   try {
     const aiResp = await env.AI.run(model, {
@@ -520,7 +675,9 @@ export async function extractReceiptFromImageWithAI(
       return { store_name: storeName, purchase_date: purchaseDate, items, mode: "workers-ai-vision" };
     }
   } catch (err) {
-    console.warn("Workers AI receipt extraction error:", err);
+    const aiError = err instanceof Error ? err.message : String(err);
+    console.warn("Workers AI receipt extraction error:", aiError);
+    return { store_name: null, purchase_date: null, items: [], mode: "workers-ai-vision", ai_error: aiError };
   }
 
   return { store_name: null, purchase_date: null, items: [], mode: "workers-ai-vision" };

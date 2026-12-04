@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/types";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function createMockEnv(): Env {
   const mockDb = {
@@ -103,5 +107,59 @@ describe("Worker API routes", () => {
     const body = (await res.json()) as { count: number; items: Array<{ canonical_item: string }> };
     expect(body.count).toBe(1);
     expect(body.items[0].canonical_item).toBe("cheddar_cheese_block");
+  });
+
+  it("falls back to Photon OSM when Overpass mirrors return 429/504", async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes("zippopotam.us")) {
+        return new Response(
+          JSON.stringify({
+            places: [{ "place name": "Kansas City", "state abbreviation": "MO", latitude: "39.05", longitude: "-94.59" }]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (urlStr.includes("interpreter")) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+      if (urlStr.includes("photon.komoot.io")) {
+        return new Response(
+          JSON.stringify({
+            features: [
+              {
+                geometry: { coordinates: [-94.585, 39.052] },
+                properties: {
+                  osm_type: "N",
+                  osm_id: 12345,
+                  osm_key: "shop",
+                  osm_value: "supermarket",
+                  name: "Hy-Vee",
+                  street: "State Line Rd",
+                  city: "Kansas City",
+                  state: "MO"
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    vi.stubGlobal("fetch", mockFetch);
+
+    const res = await worker.fetch(
+      new Request("https://pricepantry.test/api/stores?zip=64111&radius=8000"),
+      createMockEnv(),
+      dummyCtx
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { source: string; stores: Array<{ name: string; weekly_ad_url: string }> };
+    expect(body.source).toBe("photon-osm");
+    expect(body.stores.length).toBe(1);
+    expect(body.stores[0].name).toBe("Hy-Vee");
+    expect(body.stores[0].weekly_ad_url).toBe("https://www.hy-vee.com/deals/ads");
   });
 });
