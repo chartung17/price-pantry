@@ -151,7 +151,7 @@ Wrangler will upload `public/` to Cloudflare Workers Static Assets (so static HT
 
 ### Automatic Deployments via GitHub Actions
 
-`.github/workflows/deploy.yml` automatically typechecks, tests, applies any pending remote D1 migrations, and deploys the Worker whenever `main` changes (and also supports manual runs via **Actions → Deploy Cloudflare Worker → Run workflow**).
+`.github/workflows/ci.yml` runs the full CI verification suite first (`verify`), and once it passes on `main`, runs the `deploy` job to apply any pending remote D1 migrations and deploy the Worker (also supports manual runs via **Actions → CI → Run workflow**).
 
 To enable it in your GitHub repository:
 
