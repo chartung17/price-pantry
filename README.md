@@ -149,6 +149,21 @@ npm run deploy
 
 Wrangler will upload `public/` to Cloudflare Workers Static Assets (so static HTML/CSS/JS requests don't consume Worker CPU or invocations), deploy `src/index.ts`, attach D1 + Workers AI, and register the weekly Wednesday Cron Trigger (`0 9 * * 3`) to refresh BLS CPI / USDA AMS retail baselines.
 
+### Automatic Deployments via GitHub Actions
+
+`.github/workflows/deploy.yml` automatically typechecks, tests, applies any pending remote D1 migrations, and deploys the Worker whenever `main` changes (and also supports manual runs via **Actions → Deploy Cloudflare Worker → Run workflow**).
+
+To enable it in your GitHub repository:
+
+1. Create your D1 database (`npx wrangler d1 create price-pantry-db`) and replace the placeholder `database_id` in `wrangler.jsonc`.
+2. In the Cloudflare dashboard (**My Profile → API Tokens → Create Token**), create an API token with:
+   - **Account → Cloudflare Workers Scripts → Edit**
+   - **Account → D1 → Edit**
+   - **Account → Account Settings → Read**
+3. In GitHub (**Settings → Secrets and variables → Actions**), add two repository secrets:
+   - `CLOUDFLARE_API_TOKEN` — the API token from step 2
+   - `CLOUDFLARE_ACCOUNT_ID` — your Cloudflare Account ID (visible in the Workers & Pages dashboard sidebar)
+
 ### Optional: Enable Browser Rendering for JS-heavy Ad Pages
 
 If your Cloudflare account has **Browser Rendering** enabled, uncomment the `"browser"` binding in `wrangler.jsonc` and redeploy. The Worker only invokes `env.BROWSER` when standard `HTMLRewriter` + image extraction yields no deals, and caches results in D1 for 24 hours.
