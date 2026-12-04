@@ -1,0 +1,23 @@
+{
+  "name": "price-pantry",
+  "version": "0.1.0",
+  "description": "Find genuinely good grocery weekly ad deals by comparing normalized unit prices against baseline everyday prices.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:remote": "wrangler dev --remote",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply price-pantry-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply price-pantry-db --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.171.0"
+  }
+}

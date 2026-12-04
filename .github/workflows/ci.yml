@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck TypeScript
+        run: npm run typecheck
+
+      - name: Run unit & Worker route tests
+        run: npm test
+
+      - name: Syntax-check static frontend JS
+        run: |
+          node --check public/js/api.js
+          node --check public/js/scoring-client.js
+          node --check public/js/storage.js
+          node --check public/js/app.js
+
+      - name: Verify local D1 migrations
+        run: npm run db:migrate:local
+
+      - name: Verify Wrangler bundle (dry-run)
+        run: npx wrangler deploy --dry-run

@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "price-pantry",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "AI_TEXT_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
+    "AI_VISION_MODEL": "@cf/meta/llama-3.2-11b-vision-instruct",
+    "APP_ENV": "development"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "price-pantry-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "triggers": {
+    "crons": ["0 9 * * 3"]
+  }
+  // Optional Cloudflare Browser Rendering binding (free tier available on Workers Paid/Free beta):
+  // Uncomment if you enable Browser Rendering on your Cloudflare account to render JS-heavy weekly ad pages.
+  // "browser": {
+  //   "binding": "BROWSER"
+  // }
+}
