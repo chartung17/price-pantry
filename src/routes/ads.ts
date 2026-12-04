@@ -270,7 +270,7 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
     }
   }
 
-  // 7. Image-based flyer page path (e.g. World Fresh Market on Wix)
+  // 7. Image-based flyer page path (e.g. Wix or circular image flyers)
   // Process only the PRIMARY flyer image in this request to respect the 10ms CPU cap,
   // and return remaining flyer image URLs so the client can scan them 1-per-request.
   if (summary.flyerImageUrls.length > 0) {
@@ -480,8 +480,8 @@ export async function handleExtractImage(request: Request, env: Env): Promise<Re
 }
 
 /**
- * Realistic sample weekly ad modeled on Midwest grocery circulars (Hy-Vee PERKS, Kraft vs Store Brand,
- * multi-buy deals, stock-up produce, and "fake sales" that lose to everyday store brand).
+ * Realistic sample weekly ad showcasing loyalty deals, Kraft vs. Store Brand,
+ * multi-buy deals, stock-up produce, and "fake sales" that lose to everyday store brand.
  */
 export function handleSampleAd(): Response {
   const today = new Date();
@@ -511,11 +511,11 @@ export function handleSampleAd(): Response {
     },
     {
       id: "sample_2",
-      raw_title: "Hy-Vee Boneless Skinless Chicken Breasts — $1.99/lb with Hy-Vee PERKS",
+      raw_title: "Store Brand Boneless Skinless Chicken Breasts — $1.99/lb with Market Rewards",
       canonical_item: "chicken_breast_boneless",
-      display_name: "Hy-Vee Boneless Skinless Chicken Breast",
+      display_name: "Store Brand Boneless Skinless Chicken Breast",
       category: "Meat & Poultry",
-      brand: "Hy-Vee",
+      brand: "Store Brand",
       is_store_brand: true,
       price: 1.99,
       regular_price: 3.79,
@@ -525,7 +525,7 @@ export function handleSampleAd(): Response {
       normalized_unit: "lb",
       min_qty: 1,
       loyalty_required: true,
-      loyalty_program: "Hy-Vee PERKS",
+      loyalty_program: "Market Rewards",
       valid_from: validFrom,
       valid_through: validThrough
     },
@@ -551,7 +551,7 @@ export function handleSampleAd(): Response {
     },
     {
       id: "sample_4",
-      raw_title: "Fresh Strawberries 16 oz Clamshell — $1.88 with Hy-Vee PERKS",
+      raw_title: "Fresh Strawberries 16 oz Clamshell — $1.88 with Market Rewards",
       canonical_item: "strawberries",
       display_name: "Fresh Strawberries (1 lb)",
       category: "Produce",
@@ -565,7 +565,7 @@ export function handleSampleAd(): Response {
       normalized_unit: "oz",
       min_qty: 1,
       loyalty_required: true,
-      loyalty_program: "Hy-Vee PERKS",
+      loyalty_program: "Market Rewards",
       valid_from: validFrom,
       valid_through: validThrough
     },
@@ -611,7 +611,7 @@ export function handleSampleAd(): Response {
     },
     {
       id: "sample_7",
-      raw_title: "Chobani Greek Yogurt 32 oz Tub — $4.99 with Hy-Vee PERKS (Reg. $6.49)",
+      raw_title: "Chobani Greek Yogurt 32 oz Tub — $4.99 with Market Rewards (Reg. $6.49)",
       canonical_item: "greek_yogurt",
       display_name: "Chobani Greek Yogurt Tub",
       category: "Dairy & Eggs",
@@ -625,7 +625,7 @@ export function handleSampleAd(): Response {
       normalized_unit: "oz",
       min_qty: 1,
       loyalty_required: true,
-      loyalty_program: "Hy-Vee PERKS",
+      loyalty_program: "Market Rewards",
       valid_from: validFrom,
       valid_through: validThrough
     },
@@ -651,11 +651,11 @@ export function handleSampleAd(): Response {
     },
     {
       id: "sample_9",
-      raw_title: "Hy-Vee Grade A Large Eggs 12 ct — $2.49",
+      raw_title: "Store Brand Grade A Large Eggs 12 ct — $2.49",
       canonical_item: "eggs_large",
-      display_name: "Hy-Vee Large Eggs (Dozen)",
+      display_name: "Store Brand Large Eggs (Dozen)",
       category: "Dairy & Eggs",
-      brand: "Hy-Vee",
+      brand: "Store Brand",
       is_store_brand: true,
       price: 2.49,
       regular_price: 3.49,
@@ -691,7 +691,7 @@ export function handleSampleAd(): Response {
     },
     {
       id: "sample_11",
-      raw_title: "Coca-Cola 12-Pack 12 fl oz Cans — 3/$15 with Hy-Vee PERKS",
+      raw_title: "Coca-Cola 12-Pack 12 fl oz Cans — 3/$15 with Market Rewards",
       canonical_item: "soda_12pk",
       display_name: "Coca-Cola 12-Pack Cans",
       category: "Beverages & Snacks",
@@ -705,7 +705,7 @@ export function handleSampleAd(): Response {
       normalized_unit: "ct",
       min_qty: 3,
       loyalty_required: true,
-      loyalty_program: "Hy-Vee PERKS",
+      loyalty_program: "Market Rewards",
       valid_from: validFrom,
       valid_through: validThrough
     },
@@ -733,7 +733,7 @@ export function handleSampleAd(): Response {
 
   const payload: AdExtractionResponse = {
     status: "ok",
-    store_name: "Hy-Vee (Sample Weekly Ad)",
+    store_name: "Sample Neighborhood Market",
     extraction_mode: "sample",
     valid_from: validFrom,
     valid_through: validThrough,

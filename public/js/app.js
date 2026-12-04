@@ -530,7 +530,7 @@ async function handleLoadSampleAd() {
   try {
     const resp = await fetchSampleAd();
     const saved = upsertSavedAd({
-      id: "ad_sample_hyvee",
+      id: "ad_sample_weekly",
       storeName: resp.store_name,
       sourceType: "sample",
       extractionMode: "sample",
@@ -1272,14 +1272,6 @@ async function init() {
   // 3. Intake tabs & forms
   document.querySelectorAll(".intake-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchIntakeTab(btn.dataset.intake));
-  });
-
-  document.querySelectorAll("[data-example-url]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("ad-url-input").value = btn.dataset.exampleUrl;
-      $("ad-url-store-input").value = btn.dataset.exampleStore || "";
-      $("ad-url-input").focus();
-    });
   });
 
   $("form-extract-url").addEventListener("submit", handleUrlSubmit);

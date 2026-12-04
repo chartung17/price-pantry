@@ -9,7 +9,7 @@ export async function handleStoresRoute(request: Request, env: Env): Promise<Res
   const refresh = url.searchParams.get("refresh") === "1";
 
   if (!/^\d{5}$/.test(zip)) {
-    return errorResponse("Please enter a valid 5-digit US ZIP code (e.g., 64111).", 400);
+    return errorResponse("Please enter a valid 5-digit US ZIP code (e.g., 10001).", 400);
   }
 
   const radiusMeters = radiusParam ? Number(radiusParam) : 8000;

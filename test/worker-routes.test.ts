@@ -115,7 +115,7 @@ describe("Worker API routes", () => {
       if (urlStr.includes("zippopotam.us")) {
         return new Response(
           JSON.stringify({
-            places: [{ "place name": "Kansas City", "state abbreviation": "MO", latitude: "39.05", longitude: "-94.59" }]
+            places: [{ "place name": "New York", "state abbreviation": "NY", latitude: "40.75", longitude: "-73.99" }]
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
@@ -128,16 +128,16 @@ describe("Worker API routes", () => {
           JSON.stringify({
             features: [
               {
-                geometry: { coordinates: [-94.585, 39.052] },
+                geometry: { coordinates: [-73.988, 40.752] },
                 properties: {
                   osm_type: "N",
                   osm_id: 12345,
                   osm_key: "shop",
                   osm_value: "supermarket",
-                  name: "Hy-Vee",
-                  street: "State Line Rd",
-                  city: "Kansas City",
-                  state: "MO"
+                  name: "Kroger",
+                  street: "Main St",
+                  city: "New York",
+                  state: "NY"
                 }
               }
             ]
@@ -151,7 +151,7 @@ describe("Worker API routes", () => {
     vi.stubGlobal("fetch", mockFetch);
 
     const res = await worker.fetch(
-      new Request("https://pricepantry.test/api/stores?zip=64111&radius=8000"),
+      new Request("https://pricepantry.test/api/stores?zip=10001&radius=8000"),
       createMockEnv(),
       dummyCtx
     );
@@ -159,7 +159,7 @@ describe("Worker API routes", () => {
     const body = (await res.json()) as { source: string; stores: Array<{ name: string; weekly_ad_url: string }> };
     expect(body.source).toBe("photon-osm");
     expect(body.stores.length).toBe(1);
-    expect(body.stores[0].name).toBe("Hy-Vee");
-    expect(body.stores[0].weekly_ad_url).toBe("https://www.hy-vee.com/deals/ads");
+    expect(body.stores[0].name).toBe("Kroger");
+    expect(body.stores[0].weekly_ad_url).toBe("https://www.kroger.com/weeklyad");
   });
 });

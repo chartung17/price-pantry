@@ -57,7 +57,7 @@ const KRAFT_CHEESE_DEAL: ExtractedDeal = {
   normalized_unit: "oz",
   min_qty: 2,
   loyalty_required: true,
-  loyalty_program: "Hy-Vee PERKS",
+  loyalty_program: "Store Rewards",
   valid_from: "2026-12-04",
   valid_through: "2026-12-10"
 };

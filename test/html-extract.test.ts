@@ -22,8 +22,8 @@ describe("extractDateRangeFromText", () => {
     });
   });
 
-  it("extracts Hy-Vee style single expiration dates", () => {
-    expect(extractDateRangeFromText("Expires 12/5/2026 $4.98 w/ H PERKS card, 40 oz.")).toEqual({
+  it("extracts single expiration dates", () => {
+    expect(extractDateRangeFromText("Expires 12/5/2026 $4.98 w/ loyalty card, 40 oz.")).toEqual({
       valid_from: null,
       valid_through: "2026-12-05"
     });
@@ -50,12 +50,12 @@ describe("detectHttpBotBlock", () => {
 });
 
 describe("extractFromHtmlResponse", () => {
-  it("detects store-picker gated pages like Price Chopper", async () => {
-    const html = `<!doctype html><html><head><title>Price Chopper Weekly Ad</title></head>
+  it("detects store-picker gated pages", async () => {
+    const html = `<!doctype html><html><head><title>Weekly Ad</title></head>
       <body><h1>Please select a store to view your local weekly ad</h1><button>Choose your store</button></body></html>`;
     const summary = await extractFromHtmlResponse(
       new Response(html, { headers: { "content-type": "text/html" } }),
-      "https://www.mypricechopper.com/savings/weekly-ad"
+      "https://example-grocer.com/savings/weekly-ad"
     );
     expect(summary.storePickerGated).toBe(true);
     expect(summary.botBlocked).toBe(false);
@@ -63,18 +63,18 @@ describe("extractFromHtmlResponse", () => {
 
   it("detects bot-verification pages", async () => {
     const html = `<!doctype html><html><head><title>Just a moment...</title></head>
-      <body><p>Checking your browser before accessing aldi.us. Verify you are human.</p></body></html>`;
+      <body><p>Checking your browser before accessing example-grocer.com. Verify you are human.</p></body></html>`;
     const summary = await extractFromHtmlResponse(
       new Response(html),
-      "https://www.aldi.us/store/aldi/flyers/view/weekly/print"
+      "https://example-grocer.com/flyers/weekly"
     );
     expect(summary.botBlocked).toBe(true);
   });
 
   it("extracts Wix wow-image flyer images, ignores logos, and upgrades blur_2 placeholders", async () => {
-    const html = `<!doctype html><html><head><title>World Fresh Market Weekly Ads</title></head>
+    const html = `<!doctype html><html><head><title>Example Market Weekly Ads</title></head>
       <body>
-        <img src="https://static.wixstatic.com/media/logo123~mv2.png" alt="World Fresh - Logo.png" width="120" height="40" />
+        <img src="https://static.wixstatic.com/media/logo123~mv2.png" alt="Store Logo.png" width="120" height="40" />
         <img src="https://static.wixstatic.com/media/bg123~mv2.jpg" alt="fresh-vegetables-white-background-healthy-eating_edited.jpg" width="1600" height="400" />
         <wow-image data-image-info='{"imageData":{"uri":"abc123_flyer~mv2.png","width":1200,"height":1600,"name":"01.png"}}'>
           <img src="https://static.wixstatic.com/media/abc123_flyer~mv2.png/v1/fill/w_49,h_63,blur_2/01.png" alt="01.png" width="49" height="63" />
@@ -82,7 +82,7 @@ describe("extractFromHtmlResponse", () => {
       </body></html>`;
     const summary = await extractFromHtmlResponse(
       new Response(html),
-      "https://www.worldfreshmarketkc.com/weekly-ads"
+      "https://example-market.com/weekly-ads"
     );
     expect(summary.flyerImageUrls[0]).toBe(
       "https://static.wixstatic.com/media/abc123_flyer~mv2.png/v1/fit/w_1600,h_2200,q_85/flyer.jpg"
@@ -90,14 +90,14 @@ describe("extractFromHtmlResponse", () => {
     expect(summary.flyerImageUrls.some((u) => u.includes("logo123"))).toBe(false);
   });
 
-  it("extracts structured Hy-Vee deal cards and parses vertical PERKS cards", async () => {
-    const html = `<!doctype html><html><head><title>Hy-Vee Deals</title></head>
+  it("extracts structured deal cards and parses vertical loyalty cards", async () => {
+    const html = `<!doctype html><html><head><title>Weekly Deals</title></head>
       <body>
-        <header><nav>Log In PERKS Coupons Lists</nav></header>
+        <header><nav>Log In Rewards Coupons Lists</nav></header>
         <main>
           <div>
             <div>$5.48</div>
-            <h3>Hy-Vee Peanut Butter</h3>
+            <h3>Store Brand Peanut Butter</h3>
             <p>Expires 12/5/2026 $4.98 w/ H PERKS card, 40 oz.</p>
           </div>
           <div>
@@ -107,16 +107,16 @@ describe("extractFromHtmlResponse", () => {
           </div>
           <div>
             <div>$0.99</div>
-            <h3>Hy-Vee Pasta</h3>
+            <h3>Store Brand Pasta</h3>
             <p>Expires 12/5/2026 limit 6, 12 or 16 oz.</p>
           </div>
         </main>
       </body></html>`;
-    const summary = await extractFromHtmlResponse(new Response(html), "https://www.hy-vee.com/deals/ads");
+    const summary = await extractFromHtmlResponse(new Response(html), "https://example-grocer.com/deals/ads");
     expect(summary.priceMentionsCount).toBeGreaterThanOrEqual(3);
     expect(summary.detectedDates.valid_through).toBe("2026-12-05");
 
-    const parsed = heuristicParseDealsFromText(summary.textContent, "Hy-Vee");
+    const parsed = heuristicParseDealsFromText(summary.textContent, "Example Grocer");
     expect(parsed.deals.length).toBe(3);
 
     const pb = parsed.deals.find((d) => d.canonical_item === "peanut_butter");
