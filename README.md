@@ -1,1 +1,160 @@
-# price-pantry
+# Price Pantry
+
+**Price Pantry** helps you spot genuinely good deals in grocery weekly ads by normalizing promotional prices into unit prices (`$/oz`, `$/lb`, `$/fl oz`, `$/ct`) and comparing them against everyday store-brand and name-brand baselines.
+
+Designed from the ground up to run on the **Cloudflare Workers Free Tier** with **zero paid or BYOK external API keys**.
+
+---
+
+## Core Features (v1)
+
+1. **Nearby Grocery Stores by ZIP Code**
+   - Resolves 5-digit US ZIP codes via Zippopotam.us and queries OpenStreetMap's **Overpass API** (`shop=supermarket`, `shop=grocery`), aggressively cached in **Cloudflare D1**.
+   - Includes a curated mapping of major US chains to their weekly ad URLs (`src/lib/chains.ts`) plus fallback DuckDuckGo weekly ad search links for independent grocers.
+2. **Weekly Ad Extraction (URL + Seamless Fallback)**
+   - Streams HTML using Cloudflare's native **`HTMLRewriter`** (zero heavy JS DOM parser, staying comfortably under the 10 ms Free CPU cap).
+   - Uses **Workers AI** (free 10k neurons/day) for text deal extraction, image-based flyer vision extraction (e.g. Wix flyers like World Fresh Market), and receipt scanning.
+   - Gracefully detects bot-blocked pages (e.g. ALDI) and store-picker gates (e.g. Price Chopper) and hands off directly to **Upload Flyer Screenshots** or **Paste Ad Text** through the exact same normalization pipeline.
+   - Processes **one URL or one flyer image per request** to stay fast within Workers Free limits.
+3. **Layered Price Baselines**
+   - Ships with a pre-seeded starter price book of ~59 common grocery staples plus brand-specific overrides (`Kraft`, `Kerrygold`, `Chobani`, `Rao's`, `Tide`, etc.) in D1.
+   - Includes a weekly **Cron Trigger** (`0 9 * * 3`) and standalone CLI script (`npm run baselines:refresh`) to pull free **BLS CPI Average Retail Food Prices** and **USDA AMS** retail feature feeds.
+   - Supports personal `localStorage` overrides with **JSON Import / Export** and **Receipt Photo Scanning** via Workers AI vision.
+4. **Unit-Price Deal Scoring & "Brand Matters" Toggle**
+   - Global toggle between **Compare to Cheapest / Store Brand** (exposes pricey name-brand "sales" that still cost more than everyday store brand) and **Brand Matters** (compares against name-brand or brand-specific baselines).
+   - Per-item brand override toggle on any name-brand deal, plus toggles for **Loyalty Card** (`PERKS / Plus Card`) and **Multi-Buy** (`2/$5, 3/$10`) deals.
+5. **Local-First User Storage & Auto-Expiration**
+   - User-entered ZIP codes, preferences, baseline overrides, and extracted ads live in `localStorage`; uploaded flyer images live in `IndexedDB`.
+   - Ads automatically expire and delete after their detected end date (`valid_through`), or 7 days after upload if no end date was found.
+   - Includes a **My Data** drawer with granular and one-click **Clear All Local Data** controls.
+
+---
+
+## Architecture & File Layout
+
+```text
+price-pantry/
+├── AGENTS.md                        # Contributor & PR-only policy + Workers Free constraints
+├── LICENSE                          # MIT License
+├── wrangler.jsonc                   # Cloudflare Worker config (Assets, D1, AI, Cron Trigger)
+├── migrations/
+│   ├── 0001_initial_schema.sql      # D1 tables (caches, baselines, brand overrides, refresh log)
+│   └── 0002_seed_baselines.sql      # Starter price book (~59 staples + BLS/USDA series + brands)
+├── scripts/
+│   └── refresh-baselines.mjs        # CLI helper to pull fresh BLS CPI food prices into SQL
+├── src/
+│   ├── index.ts                     # Lightweight /api/* router, Static Assets fallback, Cron handler
+│   ├── types.ts                     # Shared TypeScript interfaces & Worker Env bindings
+│   ├── lib/
+│   │   ├── ai.ts                    # Workers AI text/vision/receipt prompts + local heuristic fallback
+│   │   ├── baselines-refresh.ts     # BLS CPI v1 & USDA AMS refresh logic
+│   │   ├── chains.ts                # Curated grocery chain ad URLs & store-brand detector
+│   │   ├── html-extract.ts          # Streaming HTMLRewriter extractor + bot/store-picker detector
+│   │   ├── http.ts                  # JSON responses, CORS, SHA-256, SSRF-safe URL validation
+│   │   ├── overpass.ts              # ZIP geocoding + Overpass store lookup + D1 cache
+│   │   ├── scoring.ts               # Layered baseline resolution, Brand Matters & verdict tiers
+│   │   └── units.ts                 # Package size parser, multi-buy math, unit conversion
+│   └── routes/
+│       ├── ads.ts                   # /api/ads/extract-url, /extract-image, /extract-text, /sample
+│       ├── baselines.ts             # /api/baselines, /api/baselines/refresh
+│       ├── receipts.ts              # /api/receipts/extract
+│       └── stores.ts                # /api/stores?zip=...
+├── public/                          # Static frontend served directly by Cloudflare Assets
+│   ├── index.html                   # Semantic HTML5 app shell
+│   ├── favicon.svg                  # Price Pantry mark
+│   ├── styles/main.css              # Vanilla CSS editorial market design system
+│   └── js/
+│       ├── api.js                   # /api/* fetch wrappers
+│       ├── app.js                   # UI views, ad queue, Price Book, receipt modal, My Data drawer
+│       ├── scoring-client.js        # Instant client-side unit-price scoring
+│       └── storage.js               # localStorage + IndexedDB manager with auto-expiration
+└── test/                            # Vitest unit & Worker route tests
+```
+
+---
+
+## Local Development
+
+### Prerequisites
+- Node.js 20+ (tested on Node 22)
+- npm
+
+### 1. Install dependencies & apply local D1 migrations
+
+```bash
+npm install
+npm run db:migrate:local
+```
+
+### 2. Run the local Worker + static frontend
+
+```bash
+npm run dev
+```
+
+Open the local URL printed by Wrangler (typically `http://localhost:8787`).
+
+> **Note on Workers AI in local dev:**
+> - Plain `npm run dev` runs completely offline with a local D1 SQLite database and a fast **local heuristic parser** for pasted text/HTML + the built-in **Load Sample Weekly Ad** button.
+> - To test real **Workers AI** (including flyer screenshot & receipt vision models) during local development, sign in with `npx wrangler login` and run:
+>   ```bash
+>   npm run dev:remote
+>   ```
+
+### 3. Run typecheck & tests
+
+```bash
+npm run typecheck
+npm test
+```
+
+### 4. Optional: Generate fresh BLS CPI baseline SQL locally
+
+```bash
+npm run baselines:refresh
+npx wrangler d1 execute price-pantry-db --local --file=./bls-refresh.sql
+```
+
+---
+
+## Free-Tier Cloudflare Deployment
+
+Price Pantry runs cleanly on a free Cloudflare account (`workers.dev` subdomain, D1 Free, Workers AI 10k neurons/day, and Workers Static Assets).
+
+### 1. Log in to Cloudflare
+
+```bash
+npx wrangler login
+```
+
+### 2. Create the D1 database
+
+```bash
+npx wrangler d1 create price-pantry-db
+```
+
+Copy the returned `database_id` into `wrangler.jsonc` under `d1_databases[0].database_id`.
+
+### 3. Apply D1 schema & starter price book migrations remotely
+
+```bash
+npm run db:migrate:remote
+```
+
+### 4. Deploy the Worker & Static Assets
+
+```bash
+npm run deploy
+```
+
+Wrangler will upload `public/` to Cloudflare Workers Static Assets (so static HTML/CSS/JS requests don't consume Worker CPU or invocations), deploy `src/index.ts`, attach D1 + Workers AI, and register the weekly Wednesday Cron Trigger (`0 9 * * 3`) to refresh BLS CPI / USDA AMS retail baselines.
+
+### Optional: Enable Browser Rendering for JS-heavy Ad Pages
+
+If your Cloudflare account has **Browser Rendering** enabled, uncomment the `"browser"` binding in `wrangler.jsonc` and redeploy. The Worker only invokes `env.BROWSER` when standard `HTMLRewriter` + image extraction yields no deals, and caches results in D1 for 24 hours.
+
+---
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

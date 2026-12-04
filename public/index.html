@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Price Pantry — Grocery Weekly Ad Unit-Price Deal Finder</title>
+    <meta
+      name="description"
+      content="Spot genuinely good deals in grocery weekly ads by comparing normalized unit prices against store-brand and name-brand everyday baselines."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles/main.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a href="#deals" class="brand" id="brand-home-link">
+          <img src="/favicon.svg" alt="" class="brand-mark" width="34" height="34" />
+          <span>
+            <span class="brand-title">Price Pantry</span>
+            <span class="brand-sub">Weekly Ad Unit-Price Checker</span>
+          </span>
+        </a>
+
+        <nav class="main-nav" aria-label="Primary navigation">
+          <button type="button" class="nav-tab active" data-view="deals" id="nav-deals">
+            Weekly Deals <span class="nav-count" id="nav-deals-count">0</span>
+          </button>
+          <button type="button" class="nav-tab" data-view="stores" id="nav-stores">
+            Nearby Stores
+          </button>
+          <button type="button" class="nav-tab" data-view="baselines" id="nav-baselines">
+            Price Book
+          </button>
+        </nav>
+
+        <div class="header-actions">
+          <button type="button" class="btn btn-subtle btn-sm" id="header-zip-btn" title="Find nearby stores by ZIP">
+            ZIP: <span id="header-zip-label">Set ZIP</span>
+          </button>
+          <button type="button" class="btn btn-sm" id="open-data-drawer-btn">
+            My Data
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- ==================== VIEW 1: WEEKLY DEALS ==================== -->
+      <section class="view-panel active" id="view-deals" aria-labelledby="deals-heading">
+        <div class="page-intro">
+          <div>
+            <h1 id="deals-heading">Find real deals, skip the fake sales</h1>
+            <p>
+              Paste a grocery weekly ad URL, drop flyer screenshots, or paste text. Every item is normalized to
+              <span class="mono">$/oz</span>, <span class="mono">$/lb</span>, or <span class="mono">$/ct</span> and scored against everyday store-brand or name-brand baselines.
+            </p>
+          </div>
+          <button type="button" class="btn btn-subtle" id="load-sample-ad-btn">
+            Load Sample Weekly Ad
+          </button>
+        </div>
+
+        <!-- Ad Extraction Workbench -->
+        <div class="card intake-card">
+          <div class="intake-header">
+            <div class="intake-tabs" role="tablist" aria-label="Weekly ad input mode">
+              <button type="button" class="intake-tab active" data-intake="url" id="tab-intake-url">
+                1. Paste Weekly Ad URL
+              </button>
+              <button type="button" class="intake-tab" data-intake="image" id="tab-intake-image">
+                2. Upload Flyer Screenshots
+              </button>
+              <button type="button" class="intake-tab" data-intake="text" id="tab-intake-text">
+                3. Paste Ad Text
+              </button>
+            </div>
+            <span class="toggle-caption">Ads auto-expire after their end date (or 7 days)</span>
+          </div>
+
+          <div class="intake-body">
+            <!-- Mode 1: URL -->
+            <form class="intake-pane active" id="form-extract-url">
+              <div class="form-row">
+                <div class="field">
+                  <label class="label" for="ad-url-input">Weekly Ad URL</label>
+                  <input
+                    type="url"
+                    id="ad-url-input"
+                    class="input"
+                    placeholder="https://www.hy-vee.com/deals/ads"
+                    required
+                  />
+                </div>
+                <div class="field field-sm">
+                  <label class="label" for="ad-url-store-input">Store Name (optional)</label>
+                  <input type="text" id="ad-url-store-input" class="input" placeholder="e.g. Hy-Vee" />
+                </div>
+                <div style="display: flex; align-items: flex-end;">
+                  <button type="submit" class="btn btn-primary" id="btn-extract-url">
+                    Extract Deals
+                  </button>
+                </div>
+              </div>
+              <div class="example-pills">
+                <span>Try real-world examples:</span>
+                <button type="button" class="pill-btn" data-example-url="https://www.hy-vee.com/deals/ads" data-example-store="Hy-Vee">
+                  Hy-Vee (HTML cards)
+                </button>
+                <button type="button" class="pill-btn" data-example-url="https://www.worldfreshmarketkc.com/weekly-ads" data-example-store="World Fresh Market">
+                  World Fresh Market (Wix flyer images)
+                </button>
+                <button type="button" class="pill-btn" data-example-url="https://www.mypricechopper.com/savings/weekly-ad" data-example-store="Price Chopper">
+                  Price Chopper (store picker)
+                </button>
+                <button type="button" class="pill-btn" data-example-url="https://www.aldi.us/store/aldi/flyers/view/weekly/print?storeref=0935" data-example-store="ALDI">
+                  ALDI (bot-protected)
+                </button>
+              </div>
+            </form>
+
+            <!-- Mode 2: Screenshot / Image Upload -->
+            <div class="intake-pane" id="pane-extract-image">
+              <div class="form-row" style="margin-bottom: 0.75rem;">
+                <div class="field field-sm">
+                  <label class="label" for="ad-img-store-input">Store Name</label>
+                  <input type="text" id="ad-img-store-input" class="input" placeholder="e.g. ALDI, Price Chopper" />
+                </div>
+                <div class="field field-sm">
+                  <label class="label" for="ad-img-expiry-input">Ad End Date (optional)</label>
+                  <input type="date" id="ad-img-expiry-input" class="input" />
+                </div>
+              </div>
+              <div class="dropzone" id="flyer-dropzone" tabindex="0" role="button" aria-label="Upload weekly ad screenshots">
+                <strong>Drop flyer screenshots or click to choose image(s)</strong>
+                <span>PNG, JPG, or WebP (up to 4.5 MB each). Multi-page flyers are processed 1 image per request and stored locally in IndexedDB until expired.</span>
+                <input type="file" id="flyer-file-input" accept="image/*" multiple class="sr-only" />
+              </div>
+              <div id="image-queue-status" style="margin-top: 0.65rem; font-size: 0.84rem; color: var(--ink-secondary);"></div>
+            </div>
+
+            <!-- Mode 3: Paste Ad Text -->
+            <form class="intake-pane" id="form-extract-text">
+              <div class="form-row" style="margin-bottom: 0.65rem;">
+                <div class="field field-sm">
+                  <label class="label" for="ad-text-store-input">Store Name</label>
+                  <input type="text" id="ad-text-store-input" class="input" placeholder="e.g. Price Chopper" />
+                </div>
+                <div class="field field-sm">
+                  <label class="label" for="ad-text-expiry-input">Ad End Date (optional)</label>
+                  <input type="date" id="ad-text-expiry-input" class="input" />
+                </div>
+              </div>
+              <label class="label" for="ad-text-input">Paste weekly ad lines (one item per line works best)</label>
+              <textarea
+                id="ad-text-input"
+                class="textarea"
+                placeholder="Valid Dec 4 - Dec 10, 2026&#10;Kraft Shredded Cheddar Cheese 8 oz — 2/$5 (Reg. $3.99)&#10;Hy-Vee Boneless Chicken Breast $1.99/lb with Hy-Vee PERKS&#10;Best Choice Large Eggs 12 ct $2.29"
+              ></textarea>
+              <div style="margin-top: 0.65rem; display: flex; gap: 0.5rem; justify-content: flex-end;">
+                <button type="submit" class="btn btn-primary" id="btn-extract-text">
+                  Normalize &amp; Score Deals
+                </button>
+              </div>
+            </form>
+
+            <!-- Dynamic Extraction Feedback / Fallback Banner -->
+            <div id="extraction-feedback"></div>
+          </div>
+        </div>
+
+        <!-- Saved Active Weekly Ads Strip -->
+        <div class="saved-ads-strip" id="saved-ads-strip" aria-label="Saved weekly ads"></div>
+
+        <!-- Deal Scoring & Filter Controls -->
+        <div class="card controls-bar">
+          <div class="brand-toggle-group">
+            <div class="segmented" role="group" aria-label="Brand comparison mode">
+              <button type="button" class="segmented-btn active" id="toggle-brand-cheapest" data-brand-mode="false">
+                Compare to Cheapest / Store Brand
+              </button>
+              <button type="button" class="segmented-btn" id="toggle-brand-matters" data-brand-mode="true">
+                Brand Matters
+              </button>
+            </div>
+            <span class="toggle-caption" id="brand-mode-caption">
+              Comparing every deal against everyday store-brand prices to expose pricey name-brand "sales".
+            </span>
+          </div>
+
+          <div class="filter-controls">
+            <label class="check-pill">
+              <input type="checkbox" id="chk-include-loyalty" checked />
+              Loyalty deals
+            </label>
+            <label class="check-pill">
+              <input type="checkbox" id="chk-include-multibuy" checked />
+              Multi-buy (2/$5)
+            </label>
+            <select id="select-category-filter" class="select filter-select" aria-label="Filter by category">
+              <option value="All">All Categories</option>
+            </select>
+            <select id="select-sort-by" class="select filter-select" aria-label="Sort deals">
+              <option value="savings_desc">Sort: Biggest % Savings</option>
+              <option value="unit_asc">Sort: Lowest Unit Price</option>
+              <option value="title_asc">Sort: Item Name (A–Z)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Summary Metrics -->
+        <div class="metrics-strip" id="deals-metrics">
+          <div class="metric-tile">
+            <div class="metric-label">Active Deals</div>
+            <div class="metric-value" id="metric-total">0</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Stock-Up (&ge;25% off)</div>
+            <div class="metric-value green" id="metric-stockup">0</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Good Deals (10–24%)</div>
+            <div class="metric-value amber" id="metric-good">0</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Skip / Pricier</div>
+            <div class="metric-value brick" id="metric-skip">0</div>
+          </div>
+        </div>
+
+        <!-- Deals Results -->
+        <div id="deals-container" class="deals-list"></div>
+      </section>
+
+      <!-- ==================== VIEW 2: NEARBY STORES ==================== -->
+      <section class="view-panel" id="view-stores" aria-labelledby="stores-heading">
+        <div class="page-intro">
+          <div>
+            <h1 id="stores-heading">Nearby grocery stores &amp; weekly ads</h1>
+            <p>
+              Enter your 5-digit US ZIP code to query OpenStreetMap (cached in Cloudflare D1) and jump straight to curated weekly ad links or search links for local independents.
+            </p>
+          </div>
+        </div>
+
+        <form class="card card-pad" id="form-find-stores">
+          <div class="form-row">
+            <div class="field field-sm">
+              <label class="label" for="zip-input">US ZIP Code</label>
+              <input
+                type="text"
+                id="zip-input"
+                class="input mono"
+                inputmode="numeric"
+                pattern="[0-9]{5}"
+                maxlength="5"
+                placeholder="e.g. 64111"
+                required
+              />
+            </div>
+            <div class="field field-sm">
+              <label class="label" for="radius-select">Search Radius</label>
+              <select id="radius-select" class="select">
+                <option value="4800">3 miles</option>
+                <option value="8000" selected>5 miles</option>
+                <option value="16000">10 miles</option>
+                <option value="24000">15 miles</option>
+              </select>
+            </div>
+            <div style="display: flex; align-items: flex-end; gap: 0.5rem;">
+              <button type="submit" class="btn btn-primary" id="btn-find-stores">Find Stores</button>
+              <button type="button" class="btn btn-subtle" id="btn-refresh-stores" title="Bypass cache and query Overpass again">
+                Refresh
+              </button>
+            </div>
+          </div>
+          <div id="stores-status-bar" style="margin-top: 0.7rem; font-size: 0.84rem; color: var(--ink-secondary);"></div>
+        </form>
+
+        <div id="stores-results" class="stores-grid"></div>
+      </section>
+
+      <!-- ==================== VIEW 3: PRICE BOOK ==================== -->
+      <section class="view-panel" id="view-baselines" aria-labelledby="baselines-heading">
+        <div class="page-intro">
+          <div>
+            <h1 id="baselines-heading">Layered everyday price book</h1>
+            <p>
+              Everyday unit prices power every deal score. Edit any store-brand or name-brand baseline below (saved in your browser's <span class="mono">localStorage</span>), add brand-specific overrides, or scan a grocery receipt photo.
+            </p>
+          </div>
+          <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+            <button type="button" class="btn btn-sm" id="btn-export-baselines">Export JSON</button>
+            <label class="btn btn-sm" for="import-baselines-file" style="cursor: pointer;">
+              Import JSON
+              <input type="file" id="import-baselines-file" accept="application/json" class="sr-only" />
+            </label>
+            <button type="button" class="btn btn-subtle btn-sm" id="btn-refresh-bls">
+              Sync BLS / USDA
+            </button>
+          </div>
+        </div>
+
+        <!-- Receipt Photo Uploader (Bonus Feature) -->
+        <div class="card receipt-box">
+          <div>
+            <strong>Update baselines from a grocery receipt</strong>
+            <div style="font-size: 0.82rem; color: var(--ink-secondary); margin-top: 0.15rem;">
+              Upload a receipt photo to Workers AI vision to extract everyday prices you actually paid and apply them to your personal price book.
+            </div>
+          </div>
+          <div>
+            <label class="btn btn-primary btn-sm" for="receipt-file-input" style="cursor: pointer;" id="receipt-upload-label">
+              Scan Receipt Photo
+              <input type="file" id="receipt-file-input" accept="image/*" class="sr-only" />
+            </label>
+          </div>
+          <div id="receipt-results" class="receipt-results" style="display: none;"></div>
+        </div>
+
+        <!-- Price Book Search / Filter -->
+        <div class="card card-pad" style="margin-bottom: 1rem;">
+          <div class="form-row">
+            <div class="field">
+              <label class="label" for="baseline-search-input">Search staples</label>
+              <input type="search" id="baseline-search-input" class="input" placeholder="Filter by item, category, or brand (e.g. cheddar, Kraft, eggs)..." />
+            </div>
+            <div class="field field-sm">
+              <label class="label" for="baseline-category-select">Category</label>
+              <select id="baseline-category-select" class="select">
+                <option value="All">All Categories</option>
+              </select>
+            </div>
+            <div style="display: flex; align-items: flex-end;">
+              <button type="button" class="btn btn-subtle btn-sm" id="btn-reset-baselines">
+                Reset Personal Edits
+              </button>
+            </div>
+          </div>
+          <div id="baselines-meta-bar" style="margin-top: 0.6rem; font-size: 0.8rem; color: var(--ink-muted);"></div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="price-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Unit</th>
+                <th>Store Brand ($/unit)</th>
+                <th>Name Brand ($/unit)</th>
+                <th>Brand-Specific Overrides</th>
+                <th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="baselines-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== MY DATA & LOCAL STORAGE DRAWER ==================== -->
+    <div class="drawer-backdrop" id="data-drawer-backdrop" aria-hidden="true">
+      <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+        <div class="drawer-header">
+          <h2 id="drawer-title">My Local Data &amp; Storage</h2>
+          <button type="button" class="btn btn-subtle btn-sm" id="close-data-drawer-btn" aria-label="Close drawer">
+            Close
+          </button>
+        </div>
+        <div class="drawer-body">
+          <p style="margin: 0; font-size: 0.84rem; color: var(--ink-secondary);">
+            Your ZIP code, weekly ads, uploaded flyer images, preferences, and personal price baselines are stored locally in your browser (<span class="mono">localStorage</span> &amp; <span class="mono">IndexedDB</span>). Uploaded ads are automatically deleted after their expiration date (or 7 days if no date was detected).
+          </p>
+
+          <div class="storage-row">
+            <div>
+              <h3>ZIP Code &amp; Nearby Stores</h3>
+              <p id="storage-location-desc">Not set</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-clear-location">Clear</button>
+          </div>
+
+          <div class="storage-row">
+            <div>
+              <h3>Saved Ads &amp; Uploaded Flyers</h3>
+              <p id="storage-ads-desc">0 ads · 0 uploaded files</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-clear-ads">Clear</button>
+          </div>
+
+          <div class="storage-row">
+            <div>
+              <h3>Personal Baseline Overrides</h3>
+              <p id="storage-baselines-desc">0 customized staples</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-clear-baselines">Clear</button>
+          </div>
+
+          <div class="storage-row">
+            <div>
+              <h3>Brand &amp; Filter Preferences</h3>
+              <p id="storage-prefs-desc">Default settings</p>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-clear-prefs">Reset</button>
+          </div>
+
+          <div style="margin-top: auto; padding-top: 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.5rem;">
+            <button type="button" class="btn btn-danger" id="btn-clear-all-data">
+              Clear All Local Data
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>
