@@ -187,7 +187,10 @@ function showFallbackBanner({ reason, message, storeName, sourceUrl, additionalI
 
   const debugParts = [];
   if (debug?.http_status) debugParts.push(`HTTP ${debug.http_status}`);
-  if (typeof debug?.price_mentions === "number") debugParts.push(`${debug.price_mentions} price mention(s) in HTML`);
+  if (debug?.browser_used) {
+    debugParts.push(debug.browser_ms_used ? `Browser Run (${debug.browser_ms_used}ms)` : "Browser Run");
+  }
+  if (typeof debug?.price_mentions === "number") debugParts.push(`${debug.price_mentions} price mention(s)`);
   if (typeof debug?.flyer_images_found === "number" && debug.flyer_images_found > 0) {
     debugParts.push(`${debug.flyer_images_found} image(s) detected`);
   }

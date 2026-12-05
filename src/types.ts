@@ -2,8 +2,8 @@ export interface Env {
   ASSETS?: Fetcher;
   DB: D1Database;
   AI?: Ai;
-  /** Optional Cloudflare Browser Rendering binding (only when enabled in wrangler.jsonc) */
-  BROWSER?: Fetcher;
+  /** Cloudflare Browser Run (Browser Rendering) binding — 10 min/day included on Workers Free */
+  BROWSER?: BrowserRun;
   AI_TEXT_MODEL?: string;
   AI_VISION_MODEL?: string;
   APP_ENV?: string;
@@ -16,6 +16,7 @@ export type ExtractionMode =
   | "workers-ai-vision"
   | "local-heuristic"
   | "browser-rendering"
+  | "browser-rendering-vision"
   | "sample";
 
 export type FallbackReason =
@@ -70,6 +71,9 @@ export interface AdExtractionResponse {
     price_mentions?: number;
     flyer_images_found?: number;
     ai_error?: string;
+    browser_used?: boolean;
+    browser_ms_used?: number;
+    browser_error?: string;
   };
 }
 
