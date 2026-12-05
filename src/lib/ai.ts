@@ -1,27 +1,13 @@
 import type { Env, ExtractedDeal, ExtractionMode, NormalizedUnit, ReceiptItem } from "../types";
 import { isKnownStoreBrand } from "./chains";
 import { extractDateRangeFromText } from "./html-extract";
-import { matchCanonicalItem } from "./scoring";
+import { matchCanonicalItem, resolveCanonicalItem, VALID_CANONICAL_SLUGS } from "./scoring";
 import { computeUnitPrice, normalizeRawUnit, parseOfferPrice, parsePackageSize, roundUnitPrice } from "./units";
 
 const DEFAULT_TEXT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
 const DEFAULT_VISION_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
-const CANONICAL_SLUGS_HINT = [
-  "milk_whole", "eggs_large", "butter_salted", "cheddar_cheese_block", "mozzarella_shredded",
-  "cream_cheese", "greek_yogurt", "sour_cream", "ice_cream", "almond_milk",
-  "chicken_breast_boneless", "chicken_thighs", "ground_beef_80_20", "ground_turkey", "bacon",
-  "pork_chops", "salmon_fillet", "deli_turkey",
-  "bananas", "apples", "oranges", "strawberries", "blueberries", "grapes", "avocados",
-  "potatoes_russet", "onions_yellow", "tomatoes_roma", "broccoli_crowns", "baby_spinach",
-  "carrots_baby", "bell_peppers",
-  "bread_sandwich", "tortillas_flour", "pasta_dry", "mac_and_cheese", "rice_white",
-  "oats_rolled", "cereal_breakfast", "flour_all_purpose", "peanut_butter",
-  "olive_oil_extra_virgin", "canned_tomatoes", "pasta_sauce", "black_beans_canned",
-  "canned_tuna", "ketchup", "mayonnaise", "sugar_granulated",
-  "coffee_ground", "orange_juice", "soda_12pk", "sparkling_water", "potato_chips",
-  "tortilla_chips", "frozen_pizza", "frozen_vegetables", "paper_towels", "laundry_detergent"
-].join(", ");
+const CANONICAL_SLUGS_HINT = Array.from(VALID_CANONICAL_SLUGS).join(", ");
 
 const DEAL_EXTRACTION_SYSTEM_PROMPT = `You extract grocery weekly ad deals into strict JSON.
 Return ONLY a valid JSON object matching this exact structure (no markdown fences, no commentary):
@@ -33,7 +19,7 @@ Return ONLY a valid JSON object matching this exact structure (no markdown fence
     {
       "raw_title": "Original item text",
       "display_name": "Clean concise product name",
-      "canonical_item": "one of [${CANONICAL_SLUGS_HINT}] or null",
+      "canonical_item": "exact slug from [${CANONICAL_SLUGS_HINT}] or null",
       "category": "Dairy & Eggs | Meat & Poultry | Produce | Bakery & Pantry | Beverages & Snacks | Frozen & Household | Other",
       "brand": "Brand name or null",
       "is_store_brand": false,
@@ -43,13 +29,17 @@ Return ONLY a valid JSON object matching this exact structure (no markdown fence
       "package_unit": "oz | lb | fl_oz | gal | ct | roll",
       "min_qty": 1,
       "loyalty_required": false,
-      "loyalty_program": "e.g. Hy-Vee PERKS, Digital Coupon, or null"
+      "loyalty_program": "e.g. Digital Coupon, Club Card, or null"
     }
   ]
 }
 Rules:
+- For canonical_item, ONLY use an exact slug from the list above (or null if none fits). Never invent new slugs.
 - For multi-buy offers like "2/$5" or "3 for $17.97", set price to per-item price (2.50 or 5.99) and min_qty to 2 or 3.
-- If a deal shows both a regular price and a lower PERKS / loyalty card price (e.g. "$5.48" and "$4.98 w/ H PERKS card, 40 oz."), set price to the lower loyalty price (4.98), regular_price to 5.48, loyalty_required=true, and loyalty_program="Hy-Vee PERKS".
+- If a deal shows both a regular price and a lower loyalty/member card price (e.g. "$5.48" and "$4.98 w/ member card, 40 oz."), set price to the lower loyalty price (4.98), regular_price to 5.48, loyalty_required=true, and set loyalty_program.
+- For meat, seafood, or produce priced per pound (e.g. "$3.99/lb" or "per lb."), set package_size=1 and package_unit="lb".
+- For canned/bottled multipacks like "12-pack 12 fl oz cans" or "24-pack bottled water", set package_size to the number of cans/bottles (12 or 24) and package_unit="ct".
+- For paper towels and toilet paper, set package_size to the number of rolls and package_unit="roll".
 - Only include priced grocery items. Skip clip-only dollar-off coupons ("Save $1.00 when you buy TWO..."), store hours, navigation links, and disclaimers.`;
 
 const RECEIPT_SYSTEM_PROMPT = `You extract purchased grocery items from a receipt image into strict JSON.
@@ -61,7 +51,7 @@ Return ONLY a valid JSON object (no markdown fences):
     {
       "raw_title": "Receipt line text",
       "display_name": "Clean product name",
-      "canonical_item": "one of [${CANONICAL_SLUGS_HINT}] or null",
+      "canonical_item": "exact slug from [${CANONICAL_SLUGS_HINT}] or null",
       "brand": "Brand name or null",
       "is_store_brand": false,
       "price": 3.49,
@@ -154,12 +144,26 @@ function coerceDeal(
 
   const canonicalFromAi =
     typeof raw.canonical_item === "string" && raw.canonical_item.trim() ? raw.canonical_item.trim() : null;
-  const matched = matchCanonicalItem(`${displayName} ${rawTitle}`);
-  const canonicalItem = canonicalFromAi ?? matched?.canonical_item ?? null;
+  const resolved = resolveCanonicalItem(canonicalFromAi, `${displayName} ${rawTitle}`);
+  const canonicalItem = resolved?.canonical_item ?? null;
   const category =
     typeof raw.category === "string" && raw.category.trim() && raw.category !== "Other"
       ? raw.category.trim()
-      : matched?.category ?? "Other";
+      : resolved?.category ?? "Other";
+
+  // Normalize soda/sparkling water 12-packs where AI extracted "12 fl oz" (per can) or "144 fl oz" (total)
+  if (
+    (canonicalItem === "soda_12pk" || canonicalItem === "sparkling_water") &&
+    (packageUnit === "fl_oz" || packageUnit === "oz")
+  ) {
+    if (packageSize >= 11.5 && packageSize <= 16.9 && price >= 2.5) {
+      packageSize = 12;
+      packageUnit = "ct";
+    } else if (packageSize >= 72 && packageSize <= 360) {
+      packageSize = Math.max(6, Math.round(packageSize / 12));
+      packageUnit = "ct";
+    }
+  }
 
   const minQtyRaw = Number(raw.min_qty);
   const minQty = Number.isFinite(minQtyRaw) && minQtyRaw >= 1 ? Math.round(minQtyRaw) : 1;

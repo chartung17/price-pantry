@@ -14,7 +14,8 @@ import {
   formatUnitLabel,
   formatUnitPrice,
   normalizeBrandKey,
-  scoreDeal
+  scoreDeal,
+  slugifyItemName
 } from "./scoring-client.js";
 import {
   clearAllLocalData,
@@ -746,10 +747,12 @@ function renderDeals() {
               ? "name-brand baseline"
               : d.compared_against === "store_brand"
                 ? "store-brand baseline"
-                : "no baseline";
+                : d.compared_against === "ad_regular"
+                  ? "ad regular price"
+                  : "no baseline";
 
         const perItemToggleHtml =
-          !d.is_store_brand && d.canonical_item && d.brand
+          !d.is_store_brand && d.canonical_item && d.brand && state.baselinesBySlug[d.canonical_item]
             ? `<button type="button" class="btn btn-xs ${d.has_per_item_override ? "btn-primary" : "btn-subtle"}"
                  data-toggle-item-brand="${escapeHtml(d.canonical_item)}"
                  data-current-bm="${d.brand_matters_applied ? "1" : "0"}"
@@ -759,6 +762,19 @@ function renderDeals() {
                </button>`
             : "";
 
+        const hasCatalogBaseline = Boolean(d.canonical_item && state.baselinesBySlug[d.canonical_item]);
+        const baselineActionHtml = hasCatalogBaseline
+          ? `<button type="button" class="btn btn-xs" data-edit-baseline="${escapeHtml(d.canonical_item)}">
+               Edit Baseline
+             </button>`
+          : `<button type="button" class="btn btn-xs"
+               data-set-custom-baseline="${escapeHtml(d.canonical_item || slugifyItemName(d.display_name))}"
+               data-item-name="${escapeHtml(d.display_name)}"
+               data-item-unit="${escapeHtml(d.baseline_unit || d.normalized_unit || "ct")}"
+               data-suggested-price="${escapeHtml(String(d.regular_price ? (d.regular_price / (d.package_size || 1)).toFixed(2) : d.comparable_unit_price.toFixed(2)))}">
+               ${d.verdict === "no_baseline" ? "+ Set Baseline" : "Edit Custom Baseline"}
+             </button>`;
+
         return `
         <article class="deal-card">
           <div>
@@ -767,6 +783,7 @@ function renderDeals() {
                 ${escapeHtml(d.verdict_label)} ${savingsText ? `· ${escapeHtml(savingsText)}` : ""}
               </span>
               ${d.brand ? `<span class="tag">${escapeHtml(d.brand)}${d.is_store_brand ? " (Store)" : ""}</span>` : `<span class="tag">${d.is_store_brand ? "Store Brand" : "Generic"}</span>`}
+              ${d.size_estimated && d.estimated_package_label ? `<span class="tag" title="Estimated from typical package size">${escapeHtml(d.estimated_package_label)}</span>` : ""}
               ${d.loyalty_required ? `<span class="tag tag-loyalty">${escapeHtml(d.loyalty_program || "Loyalty Card")}</span>` : ""}
               ${d.min_qty > 1 ? `<span class="tag tag-multibuy">Min Qty ${d.min_qty}</span>` : ""}
             </div>
@@ -798,13 +815,7 @@ function renderDeals() {
 
           <div class="deal-actions">
             ${perItemToggleHtml}
-            ${
-              d.canonical_item
-                ? `<button type="button" class="btn btn-xs" data-edit-baseline="${escapeHtml(d.canonical_item)}">
-                     Edit Baseline
-                   </button>`
-                : ""
-            }
+            ${baselineActionHtml}
           </div>
         </article>
       `;
@@ -837,6 +848,36 @@ function renderDeals() {
       state.baselineSearch = base?.display_name || slug;
       $("baseline-search-input").value = state.baselineSearch;
       switchView("baselines");
+    });
+  });
+
+  // Wire inline "+ Set Baseline" for custom/uncatalogued items
+  container.querySelectorAll("[data-set-custom-baseline]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slug = btn.dataset.setCustomBaseline;
+      const name = btn.dataset.itemName || slug;
+      const unit = btn.dataset.itemUnit || "ct";
+      const suggested = btn.dataset.suggestedPrice || "";
+      if (!slug) return;
+      const raw = window.prompt(
+        `Enter your everyday price for "${name}" ($ per ${formatUnitLabel(unit)}):`,
+        suggested
+      );
+      if (raw === null) return;
+      const parsed = parseFloat(raw.replace(/[^0-9.]/g, ""));
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        showToast("Please enter a valid positive number.");
+        return;
+      }
+      state.userBaselines[slug] = {
+        ...(state.userBaselines[slug] || {}),
+        store_brand_baseline: parsed,
+        name_brand_baseline: parsed,
+        unit
+      };
+      saveUserBaselines(state.userBaselines);
+      renderDeals();
+      showToast(`Saved personal baseline for ${name} (${formatUnitPrice(parsed, unit)}).`);
     });
   });
 }
