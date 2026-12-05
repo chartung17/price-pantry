@@ -1,7 +1,8 @@
 import type { AdExtractionResponse, Env, ExtractedDeal } from "../types";
 import { extractDealsFromImageWithAI, extractDealsFromTextWithAI } from "../lib/ai";
+import { renderDynamicPageSnapshot } from "../lib/browser-render";
 import { matchChainByUrl } from "../lib/chains";
-import { detectHttpBotBlock, extractFromHtmlResponse } from "../lib/html-extract";
+import { detectHttpBotBlock, extractDateRangeFromText, extractFromHtmlResponse } from "../lib/html-extract";
 import {
   errorResponse,
   extractDomainLabel,
@@ -99,7 +100,7 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
   const normalizedUrl = check.url.toString();
   const chainMatch = matchChainByUrl(normalizedUrl);
   const storeNameHint = body.storeName?.trim() || chainMatch?.name || extractDomainLabel(normalizedUrl);
-  const urlHash = await sha256Hex(`v2:${normalizedUrl}`);
+  const urlHash = await sha256Hex(`v3:${normalizedUrl}`);
 
   // 1. Check D1 ad_cache (only successful extractions are cached)
   if (!body.forceRefresh) {
@@ -121,10 +122,23 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
     }
   }
 
-  // 2. Fetch the target weekly ad URL
-  let pageResp: Response;
+  // 2. Tier 1: Fast static fetch (zero Browser Run usage when page is static HTML or a direct image)
+  let staticHttpStatus: number | undefined;
+  let staticBotBlocked = false;
+  let staticStorePicker = false;
+  let staticTextChars = 0;
+  let staticPriceMentions = 0;
+  let staticFlyerImages: string[] = [];
+  let staticDates: { valid_from: string | null; valid_through: string | null } = {
+    valid_from: null,
+    valid_through: null
+  };
+  let staticFetchError: string | undefined;
+  let lastAiError: string | undefined;
+  const triedImageUrls = new Set<string>();
+
   try {
-    pageResp = await fetch(normalizedUrl, {
+    const pageResp = await fetch(normalizedUrl, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -132,223 +146,323 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
         "Accept-Language": "en-US,en;q=0.9"
       },
       redirect: "follow",
-      signal: AbortSignal.timeout(12000)
+      signal: AbortSignal.timeout(10000)
     });
-  } catch (err) {
-    const fallback: AdExtractionResponse = {
-      status: "fallback_required",
-      source_url: normalizedUrl,
-      store_name: storeNameHint,
-      fallback_reason: "fetch_failed",
-      message: `Could not reach ${extractDomainLabel(normalizedUrl)} directly (${err instanceof Error ? err.message : "network error"}). Upload flyer screenshots or paste ad text instead.`,
-      suggested_fallback: "screenshot_or_text",
-      deals: []
-    };
-    return jsonResponse(fallback);
-  }
 
-  // 3. Detect direct bot blocking at HTTP layer (e.g. Aldi 403/503)
-  const httpBlock = detectHttpBotBlock(pageResp.status, pageResp.headers);
-  if (httpBlock) {
-    const fallback: AdExtractionResponse = {
-      status: "fallback_required",
-      source_url: normalizedUrl,
-      store_name: storeNameHint,
-      fallback_reason: "bot_blocked",
-      message: `${storeNameHint} blocked automated fetching from cloud servers (HTTP ${pageResp.status}). Take a quick screenshot of the weekly ad or copy-paste its text below to extract deals immediately.`,
-      suggested_fallback: "screenshot_or_text",
-      deals: [],
-      debug: { http_status: pageResp.status }
-    };
-    return jsonResponse(fallback);
-  }
+    staticHttpStatus = pageResp.status;
+    const httpBlock = detectHttpBotBlock(pageResp.status, pageResp.headers);
+    const contentType = pageResp.headers.get("content-type")?.toLowerCase() ?? "";
 
-  // 4. Direct image URL (user pasted a flyer image link directly)
-  const contentType = pageResp.headers.get("content-type")?.toLowerCase() ?? "";
-  if (contentType.startsWith("image/")) {
-    const buf = await pageResp.arrayBuffer();
-    if (buf.byteLength > MAX_IMAGE_BYTES) {
-      return errorResponse("Flyer image exceeds the 4.5 MB limit.", 413);
-    }
-    const aiOut = await extractDealsFromImageWithAI(
-      env,
-      new Uint8Array(buf),
-      contentType.split(";")[0],
-      storeNameHint
-    );
-    const result: AdExtractionResponse = {
-      status: aiOut.deals.length > 0 ? "ok" : "fallback_required",
-      source_url: normalizedUrl,
-      store_name: aiOut.store_name || storeNameHint,
-      extraction_mode: aiOut.mode,
-      extracted_image_url: normalizedUrl,
-      valid_from: aiOut.valid_from,
-      valid_through: aiOut.valid_through,
-      deals: aiOut.deals,
-      debug: { http_status: pageResp.status, ...(aiOut.ai_error ? { ai_error: aiOut.ai_error } : {}) },
-      ...(aiOut.deals.length === 0
-        ? {
-            fallback_reason: "no_deals_found",
-            message: aiOut.ai_error
-              ? `Vision AI could not read that image (${aiOut.ai_error}). Try uploading a cropped screenshot or pasting text.`
-              : "No deals could be read from that image automatically. Try cropping closer to the price grid or pasting text.",
-            suggested_fallback: "screenshot_or_text"
-          }
-        : {})
-    };
-    if (result.status === "ok" && result.deals.length > 0) {
-      await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
-    }
-    return jsonResponse(result);
-  }
-
-  // 5. Stream HTML via Cloudflare's native HTMLRewriter (stays under 10ms CPU limit)
-  const summary = await extractFromHtmlResponse(pageResp, normalizedUrl);
-  const baseDebug = {
-    http_status: pageResp.status,
-    text_chars: summary.textContent.length,
-    price_mentions: summary.priceMentionsCount,
-    flyer_images_found: summary.flyerImageUrls.length
-  };
-
-  if (summary.botBlocked) {
-    const fallback: AdExtractionResponse = {
-      status: "fallback_required",
-      source_url: normalizedUrl,
-      store_name: storeNameHint,
-      fallback_reason: "bot_blocked",
-      message: `${storeNameHint} returned a bot-verification challenge page. Open the ad in your browser, grab screenshots (or copy-paste the deals text), and drop them into the fallback extractor below.`,
-      suggested_fallback: "screenshot_or_text",
-      deals: [],
-      debug: baseDebug
-    };
-    return jsonResponse(fallback);
-  }
-
-  if (summary.storePickerGated) {
-    const fallback: AdExtractionResponse = {
-      status: "fallback_required",
-      source_url: normalizedUrl,
-      store_name: storeNameHint,
-      fallback_reason: "store_picker",
-      message: `${storeNameHint} requires picking a local store in the browser before displaying weekly ad prices. Select your store in a browser tab, then upload screenshots or paste the deal text below.`,
-      suggested_fallback: "screenshot_or_text",
-      deals: [],
-      debug: baseDebug
-    };
-    return jsonResponse(fallback);
-  }
-
-  let lastAiError: string | undefined;
-
-  // 6. Structured HTML text extraction path (e.g. Hy-Vee cards)
-  if (summary.priceMentionsCount >= 2 || summary.jsonLdBlocks.length > 0) {
-    const combinedInput = [
-      summary.title ? `Page Title: ${summary.title}` : "",
-      summary.textContent,
-      summary.jsonLdBlocks.length > 0 ? `\nStructured JSON-LD:\n${summary.jsonLdBlocks.join("\n")}` : ""
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const aiOut = await extractDealsFromTextWithAI(env, combinedInput, storeNameHint);
-    if (aiOut.ai_error) lastAiError = aiOut.ai_error;
-    if (aiOut.deals.length > 0) {
+    if (httpBlock) {
+      staticBotBlocked = true;
+    } else if (contentType.startsWith("image/")) {
+      // Direct image URL (user pasted a flyer image link directly)
+      const buf = await pageResp.arrayBuffer();
+      if (buf.byteLength > MAX_IMAGE_BYTES) {
+        return errorResponse("Flyer image exceeds the 4.5 MB limit.", 413);
+      }
+      const aiOut = await extractDealsFromImageWithAI(
+        env,
+        new Uint8Array(buf),
+        contentType.split(";")[0],
+        storeNameHint
+      );
       const result: AdExtractionResponse = {
-        status: "ok",
+        status: aiOut.deals.length > 0 ? "ok" : "fallback_required",
         source_url: normalizedUrl,
         store_name: aiOut.store_name || storeNameHint,
         extraction_mode: aiOut.mode,
-        valid_from: aiOut.valid_from || summary.detectedDates.valid_from,
-        valid_through: aiOut.valid_through || summary.detectedDates.valid_through,
+        extracted_image_url: normalizedUrl,
+        valid_from: aiOut.valid_from,
+        valid_through: aiOut.valid_through,
         deals: aiOut.deals,
-        additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined,
-        debug: baseDebug
+        debug: { http_status: pageResp.status, ...(aiOut.ai_error ? { ai_error: aiOut.ai_error } : {}) },
+        ...(aiOut.deals.length === 0
+          ? {
+              fallback_reason: "no_deals_found",
+              message: aiOut.ai_error
+                ? `Vision AI could not read that image (${aiOut.ai_error}). Try uploading a cropped screenshot or pasting text.`
+                : "No deals could be read from that image automatically. Try cropping closer to the price grid or pasting text.",
+              suggested_fallback: "screenshot_or_text"
+            }
+          : {})
       };
-      await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
-      return jsonResponse(result);
-    }
-  }
-
-  // 7. Image-based flyer page path (e.g. Wix or circular image flyers)
-  // Process only the PRIMARY flyer image in this request to respect the 10ms CPU cap,
-  // and return remaining flyer image URLs so the client can scan them 1-per-request.
-  if (summary.flyerImageUrls.length > 0) {
-    const primaryImageUrl = summary.flyerImageUrls[0];
-    const remainingImages = summary.flyerImageUrls.slice(1, 6);
-    const fetchedImage = await fetchImageSafely(primaryImageUrl);
-
-    if (fetchedImage) {
-      const visionOut = await extractDealsFromImageWithAI(
-        env,
-        fetchedImage.bytes,
-        fetchedImage.mimeType,
-        storeNameHint
-      );
-      if (visionOut.ai_error) lastAiError = visionOut.ai_error;
-
-      if (visionOut.deals.length > 0) {
-        const result: AdExtractionResponse = {
-          status: "ok",
-          source_url: normalizedUrl,
-          store_name: visionOut.store_name || storeNameHint,
-          extraction_mode: visionOut.mode,
-          extracted_image_url: primaryImageUrl,
-          valid_from: visionOut.valid_from || summary.detectedDates.valid_from,
-          valid_through: visionOut.valid_through || summary.detectedDates.valid_through,
-          deals: visionOut.deals,
-          additional_flyer_images: remainingImages.length > 0 ? remainingImages : undefined,
-          debug: baseDebug
-        };
+      if (result.status === "ok" && result.deals.length > 0) {
         await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
-        return jsonResponse(result);
       }
-    } else {
-      lastAiError = "Could not download the detected flyer image (blocked or exceeded 4.5 MB).";
-    }
-  }
+      return jsonResponse(result);
+    } else if (pageResp.ok) {
+      const summary = await extractFromHtmlResponse(pageResp, normalizedUrl);
+      staticTextChars = summary.textContent.length;
+      staticPriceMentions = summary.priceMentionsCount;
+      staticFlyerImages = summary.flyerImageUrls;
+      staticDates = summary.detectedDates;
+      staticBotBlocked = summary.botBlocked;
+      staticStorePicker = summary.storePickerGated;
 
-  // 8. Optional Browser Rendering hook (only when env.BROWSER is explicitly bound)
-  if (env.BROWSER) {
-    try {
-      const renderedResp = await env.BROWSER.fetch("https://browser.internal/render", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: normalizedUrl })
-      });
-      if (renderedResp.ok) {
-        const renderedSummary = await extractFromHtmlResponse(renderedResp, normalizedUrl);
-        if (renderedSummary.priceMentionsCount >= 2) {
-          const aiOut = await extractDealsFromTextWithAI(env, renderedSummary.textContent, storeNameHint);
-          if (aiOut.deals.length > 0) {
+      // 2a. Static HTML text extraction
+      if (!summary.botBlocked && !summary.storePickerGated && (summary.priceMentionsCount >= 2 || summary.jsonLdBlocks.length > 0)) {
+        const combinedInput = [
+          summary.title ? `Page Title: ${summary.title}` : "",
+          summary.textContent,
+          summary.jsonLdBlocks.length > 0 ? `\nStructured JSON-LD:\n${summary.jsonLdBlocks.join("\n")}` : ""
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const aiOut = await extractDealsFromTextWithAI(env, combinedInput, storeNameHint);
+        if (aiOut.ai_error) lastAiError = aiOut.ai_error;
+        if (aiOut.deals.length > 0) {
+          const result: AdExtractionResponse = {
+            status: "ok",
+            source_url: normalizedUrl,
+            store_name: aiOut.store_name || storeNameHint,
+            extraction_mode: aiOut.mode,
+            valid_from: aiOut.valid_from || summary.detectedDates.valid_from,
+            valid_through: aiOut.valid_through || summary.detectedDates.valid_through,
+            deals: aiOut.deals,
+            additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined,
+            debug: {
+              http_status: staticHttpStatus,
+              text_chars: staticTextChars,
+              price_mentions: staticPriceMentions,
+              flyer_images_found: staticFlyerImages.length
+            }
+          };
+          await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
+          return jsonResponse(result);
+        }
+      }
+
+      // 2b. Static image-based flyer page (1 image per request)
+      if (!summary.botBlocked && !summary.storePickerGated && summary.flyerImageUrls.length > 0) {
+        const primaryImageUrl = summary.flyerImageUrls[0];
+        triedImageUrls.add(primaryImageUrl);
+        const remainingImages = summary.flyerImageUrls.slice(1, 6);
+        const fetchedImage = await fetchImageSafely(primaryImageUrl);
+
+        if (fetchedImage) {
+          const visionOut = await extractDealsFromImageWithAI(
+            env,
+            fetchedImage.bytes,
+            fetchedImage.mimeType,
+            storeNameHint
+          );
+          if (visionOut.ai_error) lastAiError = visionOut.ai_error;
+
+          if (visionOut.deals.length > 0) {
             const result: AdExtractionResponse = {
               status: "ok",
               source_url: normalizedUrl,
-              store_name: aiOut.store_name || storeNameHint,
-              extraction_mode: "browser-rendering",
-              valid_from: aiOut.valid_from || renderedSummary.detectedDates.valid_from,
-              valid_through: aiOut.valid_through || renderedSummary.detectedDates.valid_through,
-              deals: aiOut.deals,
-              debug: baseDebug
+              store_name: visionOut.store_name || storeNameHint,
+              extraction_mode: visionOut.mode,
+              extracted_image_url: primaryImageUrl,
+              valid_from: visionOut.valid_from || summary.detectedDates.valid_from,
+              valid_through: visionOut.valid_through || summary.detectedDates.valid_through,
+              deals: visionOut.deals,
+              additional_flyer_images: remainingImages.length > 0 ? remainingImages : undefined,
+              debug: {
+                http_status: staticHttpStatus,
+                text_chars: staticTextChars,
+                price_mentions: staticPriceMentions,
+                flyer_images_found: staticFlyerImages.length
+              }
             };
-            await cacheAdResult(env, urlHash, normalizedUrl, result, 24);
+            await cacheAdResult(env, urlHash, normalizedUrl, result, 12);
             return jsonResponse(result);
           }
         }
       }
-    } catch (err) {
-      console.warn("Optional BROWSER binding fallback failed:", err);
+    }
+  } catch (err) {
+    staticFetchError = err instanceof Error ? err.message : "network error";
+  }
+
+  // 3. Tier 2: Cloudflare Browser Run (real headless Chromium via quickAction("snapshot"))
+  // Handles client-rendered JS SPAs (React/Next/Wix/Angular) in a single browser visit,
+  // returning rendered Markdown, rendered HTML, AND a JPEG screenshot at once.
+  let browserUsed = false;
+  let browserMsUsed: number | undefined;
+  let browserError: string | undefined;
+  let finalBotBlocked = staticBotBlocked;
+  let finalStorePicker = staticStorePicker;
+  let finalPriceMentions = staticPriceMentions;
+  let finalTextChars = staticTextChars;
+  let allFlyerImages = [...staticFlyerImages];
+
+  if (env.BROWSER) {
+    browserUsed = true;
+    const rendered = await renderDynamicPageSnapshot(env, normalizedUrl);
+    if (typeof rendered.browserMsUsed === "number") browserMsUsed = rendered.browserMsUsed;
+    if (!rendered.ok) {
+      browserError = rendered.error;
+    } else {
+      const renderedHtmlSummary = rendered.html
+        ? await extractFromHtmlResponse(
+            new Response(rendered.html, { headers: { "content-type": "text/html" } }),
+            rendered.finalUrl || normalizedUrl
+          )
+        : null;
+
+      // Strip YAML frontmatter from Browser Run markdown if present
+      const cleanMarkdown = rendered.markdown.replace(/^---[\s\S]*?---\s*/, "").trim();
+      const combinedRenderedText = [
+        rendered.title ? `Page Title: ${rendered.title}` : "",
+        cleanMarkdown.length >= (renderedHtmlSummary?.textContent.length ?? 0)
+          ? cleanMarkdown
+          : renderedHtmlSummary?.textContent || cleanMarkdown
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const renderedPriceMatches =
+        combinedRenderedText.match(/\$\s*\d+(?:\.\d{2})?|\b\d+\s*(?:\/|for)\s*\$\d+/gi) ?? [];
+      const renderedPriceCount = Math.max(
+        renderedPriceMatches.length,
+        renderedHtmlSummary?.priceMentionsCount ?? 0
+      );
+      const renderedDates = extractDateRangeFromText(combinedRenderedText);
+      const mergedDates = {
+        valid_from: renderedDates.valid_from || renderedHtmlSummary?.detectedDates.valid_from || staticDates.valid_from,
+        valid_through:
+          renderedDates.valid_through || renderedHtmlSummary?.detectedDates.valid_through || staticDates.valid_through
+      };
+
+      finalTextChars = Math.max(finalTextChars, combinedRenderedText.length);
+      finalPriceMentions = Math.max(finalPriceMentions, renderedPriceCount);
+      finalBotBlocked =
+        (rendered.status === 403 || rendered.status === 429 || rendered.status === 503) ||
+        Boolean(renderedHtmlSummary?.botBlocked);
+      finalStorePicker = Boolean(renderedHtmlSummary?.storePickerGated) && renderedPriceCount < 3;
+
+      // Merge post-JS flyer image candidates (prioritizing newly rendered images)
+      if (renderedHtmlSummary?.flyerImageUrls.length) {
+        const mergedSet = new Set<string>([...renderedHtmlSummary.flyerImageUrls, ...allFlyerImages]);
+        allFlyerImages = Array.from(mergedSet).slice(0, 8);
+      }
+
+      const browserDebug = {
+        http_status: rendered.status ?? staticHttpStatus,
+        text_chars: finalTextChars,
+        price_mentions: finalPriceMentions,
+        flyer_images_found: allFlyerImages.length,
+        browser_used: true,
+        ...(browserMsUsed !== undefined ? { browser_ms_used: browserMsUsed } : {})
+      };
+
+      // 3a. Rendered text / Markdown deals
+      if (!finalBotBlocked && !finalStorePicker && renderedPriceCount >= 2) {
+        const aiOut = await extractDealsFromTextWithAI(env, combinedRenderedText, storeNameHint);
+        if (aiOut.ai_error) lastAiError = aiOut.ai_error;
+        if (aiOut.deals.length > 0) {
+          const result: AdExtractionResponse = {
+            status: "ok",
+            source_url: normalizedUrl,
+            store_name: aiOut.store_name || storeNameHint,
+            extraction_mode: "browser-rendering",
+            valid_from: aiOut.valid_from || mergedDates.valid_from,
+            valid_through: aiOut.valid_through || mergedDates.valid_through,
+            deals: aiOut.deals,
+            additional_flyer_images: allFlyerImages.length > 0 ? allFlyerImages : undefined,
+            debug: browserDebug
+          };
+          await cacheAdResult(env, urlHash, normalizedUrl, result, 24);
+          return jsonResponse(result);
+        }
+      }
+
+      // 3b. Newly discovered JS-rendered flyer image (e.g. Wix gallery hydrated after JS)
+      if (!finalBotBlocked && !finalStorePicker) {
+        const untriedImage = allFlyerImages.find((u) => !triedImageUrls.has(u));
+        if (untriedImage) {
+          triedImageUrls.add(untriedImage);
+          const fetchedImage = await fetchImageSafely(untriedImage);
+          if (fetchedImage) {
+            const visionOut = await extractDealsFromImageWithAI(
+              env,
+              fetchedImage.bytes,
+              fetchedImage.mimeType,
+              storeNameHint
+            );
+            if (visionOut.ai_error) lastAiError = visionOut.ai_error;
+            if (visionOut.deals.length > 0) {
+              const remaining = allFlyerImages.filter((u) => u !== untriedImage).slice(0, 6);
+              const result: AdExtractionResponse = {
+                status: "ok",
+                source_url: normalizedUrl,
+                store_name: visionOut.store_name || storeNameHint,
+                extraction_mode: "browser-rendering-vision",
+                extracted_image_url: untriedImage,
+                valid_from: visionOut.valid_from || mergedDates.valid_from,
+                valid_through: visionOut.valid_through || mergedDates.valid_through,
+                deals: visionOut.deals,
+                additional_flyer_images: remaining.length > 0 ? remaining : undefined,
+                debug: browserDebug
+              };
+              await cacheAdResult(env, urlHash, normalizedUrl, result, 24);
+              return jsonResponse(result);
+            }
+          }
+        }
+      }
+
+      // 3c. Rendered Chrome viewport screenshot → Workers AI Vision (zero extra browser time!)
+      if (!finalBotBlocked && !finalStorePicker && rendered.screenshotBase64 && env.AI) {
+        try {
+          const screenshotBytes = base64ToUint8Array(rendered.screenshotBase64);
+          if (screenshotBytes.byteLength > 0 && screenshotBytes.byteLength <= MAX_IMAGE_BYTES) {
+            const visionOut = await extractDealsFromImageWithAI(
+              env,
+              screenshotBytes,
+              "image/jpeg",
+              storeNameHint
+            );
+            if (visionOut.ai_error) lastAiError = visionOut.ai_error;
+            if (visionOut.deals.length > 0) {
+              const result: AdExtractionResponse = {
+                status: "ok",
+                source_url: normalizedUrl,
+                store_name: visionOut.store_name || storeNameHint,
+                extraction_mode: "browser-rendering-vision",
+                valid_from: visionOut.valid_from || mergedDates.valid_from,
+                valid_through: visionOut.valid_through || mergedDates.valid_through,
+                deals: visionOut.deals,
+                additional_flyer_images: allFlyerImages.length > 0 ? allFlyerImages : undefined,
+                debug: browserDebug
+              };
+              await cacheAdResult(env, urlHash, normalizedUrl, result, 24);
+              return jsonResponse(result);
+            }
+          }
+        } catch (err) {
+          lastAiError = err instanceof Error ? err.message : String(err);
+        }
+      }
     }
   }
 
-  // 9. Graceful fallback with honest diagnostics (never cached in D1)
-  const reason = summary.flyerImageUrls.length > 0 ? "no_deals_found" : "js_required";
-  const message =
-    summary.flyerImageUrls.length > 0
-      ? lastAiError
-        ? `Found ${summary.flyerImageUrls.length} image(s) on ${storeNameHint}, but Workers AI vision failed (${lastAiError}). You can try scanning another discovered image below, or upload screenshots directly.`
-        : `Found ${summary.flyerImageUrls.length} image(s) on ${storeNameHint}, but the top image didn't contain readable prices. Try scanning the next discovered image below, or upload flyer screenshots directly.`
-      : `${storeNameHint} loaded no readable prices in the initial HTML (likely client-rendered JavaScript). Upload flyer screenshots or paste deal text below — it uses the exact same AI normalization pipeline.`;
+  // 4. Tier 3: Graceful fallback with honest diagnostics (never cached in D1)
+  let reason: AdExtractionResponse["fallback_reason"] = "js_required";
+  let message = `${storeNameHint} did not display readable weekly ad prices even after rendering. Upload flyer screenshots or paste deal text below — it uses the exact same AI normalization pipeline.`;
+
+  if (finalBotBlocked) {
+    reason = "bot_blocked";
+    message = `${storeNameHint} blocked automated cloud browsers (anti-bot protection). Open the weekly ad in your own browser, take quick screenshots (or copy-paste the deal text), and drop them below.`;
+  } else if (finalStorePicker) {
+    reason = "store_picker";
+    message = `${storeNameHint} requires selecting your local store in the browser before showing prices. Pick your store in a browser tab, then upload screenshots or paste the deal text below.`;
+  } else if (browserError) {
+    reason = "fetch_failed";
+    message = `Headless browser rendering for ${storeNameHint} failed (${browserError}). You can retry in a moment, or upload flyer screenshots / paste deal text below.`;
+  } else if (staticFetchError && !browserUsed) {
+    reason = "fetch_failed";
+    message = `Could not reach ${extractDomainLabel(normalizedUrl)} directly (${staticFetchError}). Upload flyer screenshots or paste ad text instead.`;
+  } else if (allFlyerImages.length > 0) {
+    reason = "no_deals_found";
+    message = lastAiError
+      ? `Found ${allFlyerImages.length} image(s) on ${storeNameHint}, but Workers AI vision failed (${lastAiError}). Try scanning another detected image below or uploading screenshots directly.`
+      : `Found ${allFlyerImages.length} image(s) on ${storeNameHint}, but couldn't read deals automatically from the first image. Try scanning another detected image below or uploading screenshots directly.`;
+  }
 
   const fallback: AdExtractionResponse = {
     status: "fallback_required",
@@ -357,9 +471,18 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
     fallback_reason: reason,
     message,
     suggested_fallback: "screenshot_or_text",
-    additional_flyer_images: summary.flyerImageUrls.length > 0 ? summary.flyerImageUrls : undefined,
+    additional_flyer_images: allFlyerImages.length > 0 ? allFlyerImages : undefined,
     deals: [],
-    debug: { ...baseDebug, ...(lastAiError ? { ai_error: lastAiError } : {}) }
+    debug: {
+      ...(staticHttpStatus !== undefined ? { http_status: staticHttpStatus } : {}),
+      text_chars: finalTextChars,
+      price_mentions: finalPriceMentions,
+      flyer_images_found: allFlyerImages.length,
+      browser_used: browserUsed,
+      ...(browserMsUsed !== undefined ? { browser_ms_used: browserMsUsed } : {}),
+      ...(browserError ? { browser_error: browserError } : {}),
+      ...(lastAiError ? { ai_error: lastAiError } : {})
+    }
   };
   return jsonResponse(fallback);
 }

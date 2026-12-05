@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "price-pantry",
   "main": "src/index.ts",
-  "compatibility_date": "2025-04-01",
+  "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "directory": "./public",
@@ -27,12 +27,10 @@
   "ai": {
     "binding": "AI"
   },
+  "browser": {
+    "binding": "BROWSER"
+  },
   "triggers": {
     "crons": ["0 9 * * 3"]
   }
-  // Optional Cloudflare Browser Rendering binding (free tier available on Workers Paid/Free beta):
-  // Uncomment if you enable Browser Rendering on your Cloudflare account to render JS-heavy weekly ad pages.
-  // "browser": {
-  //   "binding": "BROWSER"
-  // }
 }

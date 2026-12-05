@@ -164,9 +164,9 @@ To enable it in your GitHub repository:
    - `CLOUDFLARE_API_TOKEN` — the API token from step 2
    - `CLOUDFLARE_ACCOUNT_ID` — your Cloudflare Account ID (visible in the Workers & Pages dashboard sidebar)
 
-### Optional: Enable Browser Rendering for JS-heavy Ad Pages
+### Cloudflare Browser Run (Dynamic JS Weekly Ads)
 
-If your Cloudflare account has **Browser Rendering** enabled, uncomment the `"browser"` binding in `wrangler.jsonc` and redeploy. The Worker only invokes `env.BROWSER` when standard `HTMLRewriter` + image extraction yields no deals, and caches results in D1 for 24 hours.
+The `BROWSER` binding in `wrangler.jsonc` is enabled by default using Cloudflare **Browser Run** (`env.BROWSER.quickAction("snapshot")`), which includes **10 minutes/day of headless Chromium on the Workers Free plan** with zero overage charges. Whenever a store's weekly ad URL returns an empty client-rendered JS shell, the Worker automatically renders it in headless Chrome (extracting rendered Markdown, post-JS flyer images, or a viewport screenshot for Workers AI Vision) and caches the parsed deals in D1 for 24 hours.
 
 ---
 

@@ -162,4 +162,132 @@ describe("Worker API routes", () => {
     expect(body.stores[0].name).toBe("Kroger");
     expect(body.stores[0].weekly_ad_url).toBe("https://www.kroger.com/weeklyad");
   });
+
+  it("escalates JS-rendered empty SPA pages to Cloudflare Browser Run snapshot markdown", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(`<!doctype html><html><body><div id="root"></div><script src="/app.js"></script></body></html>`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" }
+        });
+      })
+    );
+
+    const mockBrowser = {
+      quickAction: vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: {
+              markdown:
+                "---\ntitle: Weekly Deals\n---\nValid Dec 4 - Dec 10, 2026\nKraft Shredded Cheddar Cheese 8 oz — 2/$5 (Reg. $3.99)\nBoneless Skinless Chicken Breast $1.99/lb",
+              content: "<html><body><main><div>Kraft Shredded Cheddar Cheese 8 oz 2/$5</div></main></body></html>",
+              screenshot: ""
+            },
+            meta: { status: 200, title: "Weekly Deals", finalUrl: "https://example-grocer.com/deals" }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json", "X-Browser-Ms-Used": "820" } }
+        );
+      })
+    } as unknown as BrowserRun;
+
+    const env: Env = { ...createMockEnv(), BROWSER: mockBrowser };
+    const req = new Request("https://pricepantry.test/api/ads/extract-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://example-grocer.com/deals", storeName: "Example Grocer" })
+    });
+
+    const res = await worker.fetch(req, env, dummyCtx);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      extraction_mode: string;
+      deals: Array<{ canonical_item: string }>;
+      debug: { browser_used: boolean; browser_ms_used: number };
+    };
+    expect(body.status).toBe("ok");
+    expect(body.extraction_mode).toBe("browser-rendering");
+    expect(body.deals.length).toBeGreaterThanOrEqual(2);
+    expect(body.debug.browser_used).toBe(true);
+    expect(body.debug.browser_ms_used).toBe(820);
+  });
+
+  it("falls back to Browser Run viewport screenshot + Workers AI vision when rendered page has no text prices", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(`<!doctype html><html><body><div id="app"></div></body></html>`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" }
+        });
+      })
+    );
+
+    const mockBrowser = {
+      quickAction: vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: {
+              markdown: "Weekly Circular — View our specials below",
+              content: "<html><body><canvas id='flyer'></canvas></body></html>",
+              // 4-byte tiny valid base64 payload representing rendered JPEG screenshot
+              screenshot: btoa("fake-jpeg-bytes")
+            },
+            meta: { status: 200, title: "Weekly Circular", finalUrl: "https://example-market.com/flyer" }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json", "X-Browser-Ms-Used": "950" } }
+        );
+      })
+    } as unknown as BrowserRun;
+
+    const mockAi = {
+      run: vi.fn(async () => ({
+        response: JSON.stringify({
+          store_name: "Example Market",
+          valid_from: "2026-12-04",
+          valid_through: "2026-12-10",
+          deals: [
+            {
+              raw_title: "Bananas $0.49/lb",
+              display_name: "Fresh Bananas",
+              canonical_item: "bananas",
+              category: "Produce",
+              brand: null,
+              is_store_brand: true,
+              price: 0.49,
+              regular_price: null,
+              package_size: 1,
+              package_unit: "lb",
+              min_qty: 1,
+              loyalty_required: false,
+              loyalty_program: null
+            }
+          ]
+        })
+      }))
+    } as unknown as Ai;
+
+    const env: Env = { ...createMockEnv(), BROWSER: mockBrowser, AI: mockAi };
+    const req = new Request("https://pricepantry.test/api/ads/extract-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://example-market.com/flyer", storeName: "Example Market" })
+    });
+
+    const res = await worker.fetch(req, env, dummyCtx);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      status: string;
+      extraction_mode: string;
+      deals: Array<{ canonical_item: string; price: number }>;
+    };
+    expect(body.status).toBe("ok");
+    expect(body.extraction_mode).toBe("browser-rendering-vision");
+    expect(body.deals).toHaveLength(1);
+    expect(body.deals[0].canonical_item).toBe("bananas");
+    expect(body.deals[0].price).toBe(0.49);
+  });
 });
