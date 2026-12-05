@@ -45,7 +45,7 @@ export async function renderDynamicPageSnapshot(env: Env, targetUrl: string): Pr
       title: "",
       finalUrl: null,
       browserMsUsed: null,
-      error: "Cloudflare Browser Run binding is not configured."
+      error: "Dynamic page rendering is currently unavailable."
     };
   }
 
@@ -79,12 +79,12 @@ export async function renderDynamicPageSnapshot(env: Env, targetUrl: string): Pr
 
     if (!resp.ok || !payload?.success) {
       const apiErr = payload?.errors?.map((e) => e.message).filter(Boolean).join("; ");
-      let friendly = apiErr || `Browser rendering failed (HTTP ${resp.status})`;
+      let friendly = apiErr || `Page rendering failed (HTTP ${resp.status})`;
       if (resp.status === 429) {
         const retryAfter = resp.headers.get("retry-after");
         friendly = retryAfter
-          ? `Cloudflare Browser Run rate limit hit — please retry in ${retryAfter}s (Free tier allows 1 render every 10s, 10 min/day).`
-          : "Cloudflare Browser Run free-tier limit reached (1 render every 10s or 10 min/day). Please wait a few seconds and retry.";
+          ? `The page reader is temporarily busy — please wait ${retryAfter}s and try again.`
+          : "The page reader is temporarily busy — please wait a few seconds and try again.";
       }
       return {
         ok: false,

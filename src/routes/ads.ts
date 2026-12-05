@@ -460,8 +460,8 @@ export async function handleExtractUrl(request: Request, env: Env): Promise<Resp
   } else if (allFlyerImages.length > 0) {
     reason = "no_deals_found";
     message = lastAiError
-      ? `Found ${allFlyerImages.length} image(s) on ${storeNameHint}, but Workers AI vision failed (${lastAiError}). Try scanning another detected image below or uploading screenshots directly.`
-      : `Found ${allFlyerImages.length} image(s) on ${storeNameHint}, but couldn't read deals automatically from the first image. Try scanning another detected image below or uploading screenshots directly.`;
+      ? `Found flyer image(s) on ${storeNameHint}, but couldn't read them automatically (${lastAiError}). Try uploading screenshots directly or pasting the deal text below.`
+      : `Found image(s) on ${storeNameHint}, but couldn't read deals automatically. Try uploading flyer screenshots directly or pasting the deal text below.`;
   }
 
   const fallback: AdExtractionResponse = {
@@ -592,10 +592,10 @@ export async function handleExtractImage(request: Request, env: Env): Promise<Re
       ? {
           fallback_reason: "no_deals_found",
           message: aiOut.ai_error
-            ? `Vision AI error: ${aiOut.ai_error}`
+            ? `Could not read image: ${aiOut.ai_error}`
             : env.AI
-              ? "Workers AI could not detect readable deals in that image. Try cropping to a single section of the flyer or pasting the text."
-              : "Vision extraction requires Cloudflare Workers AI (run `npm run dev:remote` or deploy to Cloudflare). You can paste ad text or load the sample ad in offline local mode."
+              ? "Could not detect readable deals in that image. Try cropping closer to a section of the flyer or pasting the text."
+              : "Image scanning is unavailable in offline local mode. Try pasting ad text or loading the sample ad."
         }
       : {})
   };
