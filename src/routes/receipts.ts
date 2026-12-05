@@ -53,6 +53,6 @@ export async function handleExtractReceipt(request: Request, env: Env): Promise<
         ? `Extracted ${result.items.length} receipt item(s). Review and save any to your personal baseline price book.`
         : env.AI
           ? "No line items could be read clearly from that receipt. Try a brighter, flat photo."
-          : "Receipt vision scanning requires Cloudflare Workers AI (`npm run dev:remote` or deployed Worker)."
+          : "Receipt scanning is currently unavailable in offline local mode."
   });
 }

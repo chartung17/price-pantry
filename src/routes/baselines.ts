@@ -75,7 +75,7 @@ export async function handleGetBaselines(env: Env): Promise<Response> {
     );
   } catch (err) {
     console.error("Failed to fetch baselines from D1:", err);
-    return errorResponse("Failed to load baseline price book. Did you run D1 migrations?", 500);
+    return errorResponse("Failed to load the starter price book. Please try again in a moment.", 500);
   }
 }
 

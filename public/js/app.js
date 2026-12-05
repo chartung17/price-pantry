@@ -161,64 +161,49 @@ function appendDealsToAd(adId, newDeals, storeName) {
   if (!target) {
     return upsertSavedAd({ id: adId, storeName, sourceType: "image", deals: newDeals });
   }
-  const tagged = newDeals.map((d) => ({ ...d, store_name: target.storeName, ad_id: target.id }));
-  target.deals = [...target.deals, ...tagged];
-  saveAdsList(state.savedAds);
-  renderSavedAdsStrip();
-  renderDeals();
-  return target;
+  const seen = new Set(
+    (target.deals || []).map((d) => `${(d.display_name || "").toLowerCase()}|${d.price}|${d.package_size}`)
+  );
+  const uniqueNew = newDeals
+    .filter((d) => {
+      const key = `${(d.display_name || "").toLowerCase()}|${d.price}|${d.package_size}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((d) => ({ ...d, store_name: target.storeName, ad_id: target.id }));
+
+  if (uniqueNew.length > 0) {
+    target.deals = [...target.deals, ...uniqueNew];
+    saveAdsList(state.savedAds);
+    renderSavedAdsStrip();
+    renderDeals();
+  }
+  return { ad: target, addedCount: uniqueNew.length };
 }
 
 function renderExtractionFeedback(html) {
   $("extraction-feedback").innerHTML = html || "";
 }
 
-function showFallbackBanner({ reason, message, storeName, sourceUrl, additionalImages = [], debug = null }) {
+let activeAutoScanId = 0;
+
+function showFallbackBanner({ reason, message, storeName, sourceUrl }) {
   const reasonLabel =
     reason === "bot_blocked"
-      ? "Bot-Protected Site"
+      ? "Blocked by Store Website"
       : reason === "store_picker"
-        ? "Store Picker Required"
+        ? "Store Selection Required"
         : reason === "js_required"
-          ? "Dynamic Page"
+          ? "Could Not Read Page Automatically"
           : reason === "no_deals_found"
-            ? "No Deals Read Yet"
-            : "Manual Fallback Ready";
-
-  const debugParts = [];
-  if (debug?.http_status) debugParts.push(`HTTP ${debug.http_status}`);
-  if (debug?.browser_used) {
-    debugParts.push(debug.browser_ms_used ? `Browser Run (${debug.browser_ms_used}ms)` : "Browser Run");
-  }
-  if (typeof debug?.price_mentions === "number") debugParts.push(`${debug.price_mentions} price mention(s)`);
-  if (typeof debug?.flyer_images_found === "number" && debug.flyer_images_found > 0) {
-    debugParts.push(`${debug.flyer_images_found} image(s) detected`);
-  }
-  const debugHtml = debugParts.length
-    ? `<div style="margin-top:0.35rem;font-size:0.75rem;opacity:0.85;" class="mono">${escapeHtml(debugParts.join(" · "))}</div>`
-    : "";
-
-  const scanImagesHtml = additionalImages.length
-    ? `<div style="margin-top:0.55rem;display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
-         <span style="font-size:0.76rem;font-weight:600;">Scan detected image:</span>
-         ${additionalImages
-           .slice(0, 4)
-           .map(
-             (imgUrl, idx) => `
-           <button type="button" class="btn btn-xs" data-scan-discovered-img="${escapeHtml(imgUrl)}">
-             Image #${idx + 1}
-           </button>`
-           )
-           .join("")}
-       </div>`
-    : "";
+            ? "No Deals Found Automatically"
+            : "Try Uploading Screenshots or Text";
 
   renderExtractionFeedback(`
     <div class="banner banner-amber" role="status">
       <div style="flex:1;min-width:240px;">
         <strong>${escapeHtml(reasonLabel)}:</strong> ${escapeHtml(message)}
-        ${debugHtml}
-        ${scanImagesHtml}
       </div>
       <div class="banner-actions">
         ${
@@ -247,93 +232,70 @@ function showFallbackBanner({ reason, message, storeName, sourceUrl, additionalI
     switchIntakeTab("text");
     $("ad-text-input").focus();
   });
-
-  $("extraction-feedback")
-    .querySelectorAll("[data-scan-discovered-img]")
-    .forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const imgUrl = btn.dataset.scanDiscoveredImg;
-        btn.disabled = true;
-        btn.innerHTML = `<span class="spinner"></span> Scanning...`;
-        try {
-          const resp = await extractAdFromImageUrl(imgUrl, storeName || "Weekly Ad");
-          if (resp.deals?.length) {
-            const saved = upsertSavedAd({
-              storeName: resp.store_name || storeName || "Weekly Ad",
-              sourceType: "image",
-              sourceUrl: imgUrl,
-              extractionMode: resp.extraction_mode,
-              validFrom: resp.valid_from,
-              validThrough: resp.valid_through,
-              deals: resp.deals
-            });
-            showToast(`Extracted ${saved.deals.length} deals from detected flyer image!`);
-            renderExtractionFeedback(`
-              <div class="banner banner-green">
-                <div><strong>${escapeHtml(saved.storeName)}:</strong> Extracted ${saved.deals.length} deals from detected image via <span class="mono">${escapeHtml(resp.extraction_mode || "vision")}</span>.</div>
-              </div>
-            `);
-          } else {
-            showToast(resp.message || "No priced deals found in that image — try the next image.");
-            btn.textContent = "No deals";
-          }
-        } catch (err) {
-          showToast(err.message);
-          btn.disabled = false;
-          btn.textContent = "Retry";
-        }
-      });
-    });
 }
 
-function showAdditionalImagesBanner(images, storeName, adId) {
-  state.pendingAdditionalImages = images.map((url) => ({ url, storeName, adId }));
-  if (state.pendingAdditionalImages.length === 0) return;
+async function autoExtractAdditionalFlyerPages(images, storeName, adId, validThrough) {
+  const queue = images.slice(0, 5);
+  if (queue.length === 0) return;
 
-  const remaining = state.pendingAdditionalImages.length;
+  const runId = ++activeAutoScanId;
+  const totalPages = queue.length + 1;
+  let totalAdded = 0;
+  let pagesWithDeals = 1;
+
+  for (let i = 0; i < queue.length; i++) {
+    if (activeAutoScanId !== runId) return;
+    const pageNum = i + 2;
+    renderExtractionFeedback(`
+      <div class="banner banner-green">
+        <div>
+          <span class="spinner"></span>
+          <strong>${escapeHtml(storeName)}:</strong> Reading flyer page ${pageNum} of ${totalPages}...
+        </div>
+        <div class="banner-actions">
+          <button type="button" class="btn btn-sm" id="btn-stop-autoscan">Stop</button>
+        </div>
+      </div>
+    `);
+    $("btn-stop-autoscan")?.addEventListener("click", () => {
+      activeAutoScanId += 1;
+      const adNow = state.savedAds.find((a) => a.id === adId);
+      renderExtractionFeedback(`
+        <div class="banner banner-green">
+          <div>
+            <strong>${escapeHtml(storeName)}:</strong> Stopped scanning. Loaded <strong>${adNow?.deals?.length || 0} deals</strong> so far.
+          </div>
+        </div>
+      `);
+    });
+
+    try {
+      const resp = await extractAdFromImageUrl(queue[i], storeName);
+      if (activeAutoScanId !== runId) return;
+      if (resp.deals?.length) {
+        const res = appendDealsToAd(adId, resp.deals, storeName);
+        totalAdded += res.addedCount;
+        pagesWithDeals += 1;
+      }
+    } catch {
+      // Skip unreadable decorative images silently and continue to next page
+    }
+  }
+
+  if (activeAutoScanId !== runId) return;
+  const finalAd = state.savedAds.find((a) => a.id === adId);
+  const totalDeals = finalAd?.deals?.length || 0;
+  if (totalAdded > 0) {
+    showToast(`Finished scanning ${storeName}: ${totalDeals} total deals across ${pagesWithDeals} flyer page(s).`);
+  }
   renderExtractionFeedback(`
     <div class="banner banner-green">
       <div>
-        <strong>Found ${remaining} more flyer page image${remaining === 1 ? "" : "s"}</strong> on this page. Extract one page per request to stay fast within Cloudflare's free limits.
-      </div>
-      <div class="banner-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-extract-next-page">
-          Extract Next Flyer Page (${remaining} left)
-        </button>
+        <strong>${escapeHtml(storeName)}:</strong> Extracted <strong>${totalDeals} deals</strong>${pagesWithDeals > 1 ? ` across ${pagesWithDeals} flyer pages` : ""}.
+        ${validThrough ? `Valid through <strong>${escapeHtml(validThrough)}</strong>.` : "Auto-expires in 7 days."}
       </div>
     </div>
   `);
-
-  $("btn-extract-next-page")?.addEventListener("click", async () => {
-    const next = state.pendingAdditionalImages.shift();
-    if (!next) return;
-    const btn = $("btn-extract-next-page");
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = `<span class="spinner"></span> Reading flyer image...`;
-    }
-    try {
-      const resp = await extractAdFromImageUrl(next.url, next.storeName);
-      if (resp.deals?.length) {
-        appendDealsToAd(next.adId, resp.deals, next.storeName);
-        showToast(`Added ${resp.deals.length} deals from next flyer page.`);
-      } else {
-        showToast("No additional deals detected on that page.");
-      }
-      if (state.pendingAdditionalImages.length > 0) {
-        showAdditionalImagesBanner(
-          state.pendingAdditionalImages.map((i) => i.url),
-          next.storeName,
-          next.adId
-        );
-      } else {
-        renderExtractionFeedback("");
-      }
-    } catch (err) {
-      showToast(err.message);
-      renderExtractionFeedback("");
-    }
-  });
 }
 
 async function handleUrlSubmit(e) {
@@ -342,21 +304,76 @@ async function handleUrlSubmit(e) {
   const storeName = $("ad-url-store-input").value.trim();
   if (!url) return;
 
+  activeAutoScanId += 1; // Cancel any previous background page scan
   const btn = $("btn-extract-url");
   btn.disabled = true;
-  btn.innerHTML = `<span class="spinner"></span> Extracting...`;
+  btn.innerHTML = `<span class="spinner"></span> Reading ad...`;
   renderExtractionFeedback("");
 
   try {
     const resp = await extractAdFromUrl(url, storeName);
+
+    // If the initial response returned fallback_required but detected additional flyer images,
+    // automatically try the remaining detected images sequentially before giving up.
+    if (resp.status === "fallback_required" && resp.additional_flyer_images?.length > 1) {
+      const candidateImages = resp.additional_flyer_images.slice(1, 5);
+      const resolvedStore = resp.store_name || storeName || "Weekly Ad";
+      let savedAd = null;
+      let pagesFound = 0;
+
+      for (let i = 0; i < candidateImages.length; i++) {
+        renderExtractionFeedback(`
+          <div class="banner banner-green">
+            <div>
+              <span class="spinner"></span>
+              <strong>${escapeHtml(resolvedStore)}:</strong> Scanning flyer image ${i + 2} of ${candidateImages.length + 1}...
+            </div>
+          </div>
+        `);
+        try {
+          const imgResp = await extractAdFromImageUrl(candidateImages[i], resolvedStore);
+          if (imgResp.deals?.length) {
+            pagesFound += 1;
+            if (!savedAd) {
+              savedAd = upsertSavedAd({
+                storeName: imgResp.store_name || resolvedStore,
+                sourceType: "url",
+                sourceUrl: resp.source_url || url,
+                extractionMode: imgResp.extraction_mode,
+                validFrom: imgResp.valid_from,
+                validThrough: imgResp.valid_through,
+                deals: imgResp.deals
+              });
+            } else {
+              appendDealsToAd(savedAd.id, imgResp.deals, savedAd.storeName);
+            }
+          }
+        } catch {
+          // Continue scanning next candidate image
+        }
+      }
+
+      if (savedAd) {
+        const finalCount = state.savedAds.find((a) => a.id === savedAd.id)?.deals?.length || savedAd.deals.length;
+        showToast(`Extracted ${finalCount} deals from ${savedAd.storeName}.`);
+        renderExtractionFeedback(`
+          <div class="banner banner-green">
+            <div>
+              <strong>${escapeHtml(savedAd.storeName)}:</strong> Extracted <strong>${finalCount} deals</strong>${pagesFound > 1 ? ` across ${pagesFound} flyer pages` : ""}.
+              ${savedAd.valid_through ? `Valid through <strong>${escapeHtml(savedAd.valid_through)}</strong>.` : "Auto-expires in 7 days."}
+            </div>
+          </div>
+        `);
+        return;
+      }
+    }
+
     if (resp.status === "fallback_required") {
       showFallbackBanner({
         reason: resp.fallback_reason,
         message: resp.message,
         storeName: resp.store_name || storeName,
-        sourceUrl: resp.source_url || url,
-        additionalImages: resp.additional_flyer_images || [],
-        debug: resp.debug || null
+        sourceUrl: resp.source_url || url
       });
       return;
     }
@@ -371,17 +388,23 @@ async function handleUrlSubmit(e) {
       deals: resp.deals || []
     });
 
-    const cacheLabel = resp.cached ? " (D1 cache hit)" : "";
-    showToast(`Extracted ${saved.deals.length} deals from ${saved.storeName}${cacheLabel}.`);
+    showToast(`Extracted ${saved.deals.length} deals from ${saved.storeName}.`);
 
-    if (resp.additional_flyer_images?.length) {
-      showAdditionalImagesBanner(resp.additional_flyer_images, saved.storeName, saved.id);
+    // Automatically scan additional flyer pages ONLY when the ad itself was image-based
+    const isImageBased =
+      Boolean(resp.extracted_image_url) ||
+      resp.extraction_mode === "workers-ai-vision" ||
+      resp.extraction_mode === "browser-rendering-vision";
+    const extraPages = (resp.additional_flyer_images || []).filter((u) => u !== resp.extracted_image_url);
+
+    if (isImageBased && extraPages.length > 0) {
+      // Kick off automatic sequential scan of remaining flyer pages without blocking button re-enable
+      autoExtractAdditionalFlyerPages(extraPages, saved.storeName, saved.id, saved.valid_through);
     } else {
       renderExtractionFeedback(`
         <div class="banner banner-green">
           <div>
-            <strong>${escapeHtml(saved.storeName)}:</strong> Extracted ${saved.deals.length} deals via
-            <span class="mono">${escapeHtml(resp.extraction_mode || "ai")}</span>${escapeHtml(cacheLabel)}.
+            <strong>${escapeHtml(saved.storeName)}:</strong> Extracted <strong>${saved.deals.length} deals</strong>.
             ${saved.valid_through ? `Valid through <strong>${escapeHtml(saved.valid_through)}</strong>.` : "Auto-expires in 7 days."}
           </div>
         </div>
@@ -428,7 +451,7 @@ async function handleTextSubmit(e) {
     renderExtractionFeedback(`
       <div class="banner banner-green">
         <div>
-          Normalized <strong>${saved.deals.length} deals</strong> from pasted text (${escapeHtml(resp.extraction_mode || "ai")}).
+          Added <strong>${saved.deals.length} deals</strong> from pasted text.
           ${saved.valid_through ? `Auto-expires after ${escapeHtml(saved.valid_through)}.` : "Auto-expires in 7 days."}
         </div>
       </div>
@@ -509,7 +532,7 @@ async function handleFlyerFiles(fileList) {
     renderExtractionFeedback(`
       <div class="banner banner-green">
         <div>
-          Saved ${files.length} flyer image(s) to local IndexedDB and extracted <strong>${saved.deals.length} deals</strong>.
+          Saved ${files.length} flyer image(s) locally and extracted <strong>${saved.deals.length} deals</strong>.
           ${saved.valid_through ? `Auto-deletes after ${escapeHtml(saved.valid_through)}.` : "Auto-deletes in 7 days."}
         </div>
       </div>
@@ -935,7 +958,7 @@ async function runStoreSearch(forceRefresh = false) {
     updateHeaderZipLabel();
     renderStoresView();
     showToast(
-      `Found ${state.location.stores.length} nearby grocery stores in ${resp.city}, ${resp.state}${resp.cached ? " (D1 cache)" : ""}.`
+      `Found ${state.location.stores.length} nearby grocery stores in ${resp.city}, ${resp.state}.`
     );
   } catch (err) {
     $("stores-status-bar").innerHTML = `<span style="color: var(--brick);">${escapeHtml(err.message)}</span>`;
@@ -989,7 +1012,7 @@ function renderPriceBook() {
   });
 
   const personalCount = Object.keys(state.userBaselines).length;
-  $("baselines-meta-bar").textContent = `${filtered.length} of ${state.baselines.length} staples shown · ${personalCount} personal override(s) in localStorage${
+  $("baselines-meta-bar").textContent = `${filtered.length} of ${state.baselines.length} staples shown · ${personalCount} personal override(s)${
     state.lastBaselineRefresh ? ` · Last BLS/USDA sync: ${new Date(state.lastBaselineRefresh.ran_at).toLocaleDateString()}` : ""
   }`;
 
@@ -1155,7 +1178,7 @@ async function handleReceiptUpload(file) {
   if (!file) return;
   const resultsEl = $("receipt-results");
   resultsEl.style.display = "block";
-  resultsEl.innerHTML = `<span class="spinner"></span> Scanning receipt photo with Workers AI vision...`;
+  resultsEl.innerHTML = `<span class="spinner"></span> Scanning receipt photo...`;
 
   try {
     const resp = await extractReceiptFile(file);
@@ -1231,7 +1254,7 @@ async function refreshDataDrawerSummary() {
   $("storage-location-desc").textContent = summary.zip
     ? `ZIP ${summary.zip} · ${summary.storesCount} cached nearby store(s)`
     : "Not set";
-  $("storage-ads-desc").textContent = `${summary.adsCount} saved ad(s) · ${summary.uploadedFilesCount} flyer image(s) in IndexedDB (${formatBytes(summary.uploadedFilesBytes)})`;
+  $("storage-ads-desc").textContent = `${summary.adsCount} saved ad(s) · ${summary.uploadedFilesCount} uploaded flyer image(s) (${formatBytes(summary.uploadedFilesBytes)})`;
   $("storage-baselines-desc").textContent = `${summary.baselineOverridesCount} customized staple(s)`;
   $("storage-prefs-desc").textContent = `${state.prefs.brandMatters ? "Brand Matters" : "Store-Brand Compare"} · ${summary.perItemBrandOverridesCount} per-item override(s)`;
 }
